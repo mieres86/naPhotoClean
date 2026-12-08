@@ -2,6 +2,7 @@ package com.naphotoclean.app.data.mediastore
 
 import android.content.ContentResolver
 import android.content.ContentUris
+import android.net.Uri
 import android.os.Build
 import android.provider.MediaStore
 import kotlinx.coroutines.Dispatchers
@@ -13,6 +14,13 @@ import kotlinx.coroutines.withContext
 class MediaStoreRepository(
     private val contentResolver: ContentResolver
 ) {
+
+    private val imagesCollectionUri: Uri
+        get() = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL)
+        } else {
+            MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+        }
 
     /**
      * Loads all image folders grouped by [MediaStore.Images.Media.BUCKET_ID] and
@@ -27,7 +35,7 @@ class MediaStoreRepository(
                 FolderAccumulator(
                     bucketId = photo.bucketId,
                     displayName = photo.bucketName,
-                    coverUri = android.net.Uri.parse(photo.contentUri)
+                    coverUri = Uri.parse(photo.contentUri)
                 )
             }
             acc.photoCount += 1
@@ -44,12 +52,19 @@ class MediaStoreRepository(
                     coverUri = acc.coverUri
                 )
             }
-            .sortedWith(compareByDescending<MediaFolder> { it.totalSizeBytes }.thenByDescending { it.photoCount })
+            .sortedWith(
+                compareByDescending<MediaFolder> { it.totalSizeBytes }
+                    .thenByDescending { it.photoCount }
+            )
     }
 
     /**
      * Queries photos from [MediaStore], optionally filtered to [bucketIds].
      * Passing null or empty [bucketIds] queries the entire gallery.
+     *
+     * Note: Avoids strict SQL filters like `IS_TRASHED = 0` or `IS_PENDING = 0` because
+     * MediaStore already excludes pending/trashed rows by default and several OEMs store
+     * NULL in those columns (which makes `= 0` evaluate to FALSE and drop all rows).
      */
     suspend fun queryPhotos(bucketIds: Set<String>? = null): List<PhotoItem> = withContext(Dispatchers.IO) {
         val projection = buildList {
@@ -63,60 +78,120 @@ class MediaStoreRepository(
             add(MediaStore.Images.Media.HEIGHT)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 add(MediaStore.Images.Media.RELATIVE_PATH)
+                add(MediaStore.Images.Media.IS_PENDING)
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                add(MediaStore.Images.Media.IS_TRASHED)
             }
         }.toTypedArray()
 
-        val selectionParts = mutableListOf<String>()
-        val selectionArgs = mutableListOf<String>()
-
-        // Exclude zero-byte / pending items
-        selectionParts += "${MediaStore.Images.Media.SIZE} > 0"
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            selectionParts += "${MediaStore.Images.Media.IS_PENDING} = 0"
-        }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            selectionParts += "${MediaStore.Images.Media.IS_TRASHED} = 0"
-        }
-
         val activeBuckets = bucketIds?.filter { it.isNotBlank() }.orEmpty()
-        if (activeBuckets.isNotEmpty()) {
+        val selection = if (activeBuckets.isNotEmpty()) {
             val placeholders = activeBuckets.joinToString(",") { "?" }
-            selectionParts += "${MediaStore.Images.Media.BUCKET_ID} IN ($placeholders)"
-            selectionArgs += activeBuckets
+            "${MediaStore.Images.Media.BUCKET_ID} IN ($placeholders)"
+        } else {
+            null
         }
-
-        val selection = selectionParts.joinToString(" AND ")
+        val selectionArgs = activeBuckets.toTypedArray().takeIf { it.isNotEmpty() }
         val sortOrder = "${MediaStore.Images.Media.DATE_MODIFIED} DESC"
 
+        val collectionUri = imagesCollectionUri
         val results = mutableListOf<PhotoItem>()
         contentResolver.query(
-            MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+            collectionUri,
             projection,
             selection,
-            selectionArgs.toTypedArray().takeIf { it.isNotEmpty() },
+            selectionArgs,
             sortOrder
         )?.use { cursor ->
             val idCol = cursor.getColumnIndexOrThrow(MediaStore.Images.Media._ID)
-            val nameCol = cursor.getColumnIndexOrThrow(MediaStore.Images.Media.DISPLAY_NAME)
-            val bucketIdCol = cursor.getColumnIndexOrThrow(MediaStore.Images.Media.BUCKET_ID)
-            val bucketNameCol = cursor.getColumnIndexOrThrow(MediaStore.Images.Media.BUCKET_DISPLAY_NAME)
-            val dateModCol = cursor.getColumnIndexOrThrow(MediaStore.Images.Media.DATE_MODIFIED)
-            val sizeCol = cursor.getColumnIndexOrThrow(MediaStore.Images.Media.SIZE)
-            val widthCol = cursor.getColumnIndexOrThrow(MediaStore.Images.Media.WIDTH)
-            val heightCol = cursor.getColumnIndexOrThrow(MediaStore.Images.Media.HEIGHT)
+            val nameCol = cursor.getColumnIndex(MediaStore.Images.Media.DISPLAY_NAME)
+            val bucketIdCol = cursor.getColumnIndex(MediaStore.Images.Media.BUCKET_ID)
+            val bucketNameCol = cursor.getColumnIndex(MediaStore.Images.Media.BUCKET_DISPLAY_NAME)
+            val dateModCol = cursor.getColumnIndex(MediaStore.Images.Media.DATE_MODIFIED)
+            val sizeCol = cursor.getColumnIndex(MediaStore.Images.Media.SIZE)
+            val widthCol = cursor.getColumnIndex(MediaStore.Images.Media.WIDTH)
+            val heightCol = cursor.getColumnIndex(MediaStore.Images.Media.HEIGHT)
             val relPathCol = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 cursor.getColumnIndex(MediaStore.Images.Media.RELATIVE_PATH)
             } else {
                 -1
             }
+            val pendingCol = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                cursor.getColumnIndex(MediaStore.Images.Media.IS_PENDING)
+            } else {
+                -1
+            }
+            val trashedCol = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                cursor.getColumnIndex(MediaStore.Images.Media.IS_TRASHED)
+            } else {
+                -1
+            }
 
             while (cursor.moveToNext()) {
+                // Skip explicitly pending or trashed rows while treating NULL as active (0)
+                if (pendingCol >= 0 && !cursor.isNull(pendingCol) && cursor.getInt(pendingCol) == 1) {
+                    continue
+                }
+                if (trashedCol >= 0 && !cursor.isNull(trashedCol) && cursor.getInt(trashedCol) == 1) {
+                    continue
+                }
+
                 val id = cursor.getLong(idCol)
                 val uri = ContentUris.withAppendedId(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, id)
-                val bucketId = cursor.getString(bucketIdCol)?.takeIf { it.isNotBlank() } ?: UNKNOWN_BUCKET_ID
-                val bucketName = cursor.getString(bucketNameCol)?.takeIf { it.isNotBlank() } ?: UNKNOWN_BUCKET_NAME
-                val displayName = cursor.getString(nameCol) ?: "IMG_$id"
-                val relativePath = if (relPathCol >= 0) cursor.getString(relPathCol) else null
+                val relativePath = if (relPathCol >= 0 && !cursor.isNull(relPathCol)) {
+                    cursor.getString(relPathCol)
+                } else {
+                    null
+                }
+                val rawBucketId = if (bucketIdCol >= 0 && !cursor.isNull(bucketIdCol)) {
+                    cursor.getString(bucketIdCol)
+                } else {
+                    null
+                }
+                val rawBucketName = if (bucketNameCol >= 0 && !cursor.isNull(bucketNameCol)) {
+                    cursor.getString(bucketNameCol)
+                } else {
+                    null
+                }
+
+                val fallbackFolderName = relativePath
+                    ?.trimEnd('/')
+                    ?.substringAfterLast('/')
+                    ?.takeIf { it.isNotBlank() }
+
+                val bucketName = rawBucketName?.takeIf { it.isNotBlank() }
+                    ?: fallbackFolderName
+                    ?: UNKNOWN_BUCKET_NAME
+                val bucketId = rawBucketId?.takeIf { it.isNotBlank() }
+                    ?: bucketName.lowercase()
+
+                val displayName = if (nameCol >= 0 && !cursor.isNull(nameCol)) {
+                    cursor.getString(nameCol)
+                } else {
+                    "IMG_$id"
+                }
+
+                val dateModified = if (dateModCol >= 0 && !cursor.isNull(dateModCol)) {
+                    cursor.getLong(dateModCol)
+                } else {
+                    0L
+                }
+                val sizeBytes = if (sizeCol >= 0 && !cursor.isNull(sizeCol)) {
+                    cursor.getLong(sizeCol).coerceAtLeast(0L)
+                } else {
+                    0L
+                }
+                val width = if (widthCol >= 0 && !cursor.isNull(widthCol)) {
+                    cursor.getInt(widthCol).coerceAtLeast(0)
+                } else {
+                    0
+                }
+                val height = if (heightCol >= 0 && !cursor.isNull(heightCol)) {
+                    cursor.getInt(heightCol).coerceAtLeast(0)
+                } else {
+                    0
+                }
 
                 results += PhotoItem(
                     mediaStoreId = id,
@@ -124,10 +199,10 @@ class MediaStoreRepository(
                     displayName = displayName,
                     bucketId = bucketId,
                     bucketName = bucketName,
-                    dateModified = cursor.getLong(dateModCol),
-                    sizeBytes = cursor.getLong(sizeCol).coerceAtLeast(0L),
-                    width = cursor.getInt(widthCol).coerceAtLeast(0),
-                    height = cursor.getInt(heightCol).coerceAtLeast(0),
+                    dateModified = dateModified,
+                    sizeBytes = sizeBytes,
+                    width = width,
+                    height = height,
                     relativePath = relativePath
                 )
             }
@@ -138,7 +213,7 @@ class MediaStoreRepository(
     private class FolderAccumulator(
         val bucketId: String,
         val displayName: String,
-        val coverUri: android.net.Uri
+        val coverUri: Uri
     ) {
         var photoCount: Int = 0
         var totalSizeBytes: Long = 0L

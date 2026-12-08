@@ -68,6 +68,7 @@ import coil.compose.AsyncImage
 import com.naphotoclean.app.data.mediastore.MediaFolder
 import com.naphotoclean.app.domain.analyzer.AnalysisProgress
 import com.naphotoclean.app.domain.analyzer.AnalysisStatus
+import com.naphotoclean.app.ui.permissions.GalleryAccessLevel
 import com.naphotoclean.app.ui.permissions.GalleryPermissionHelper
 import com.naphotoclean.app.util.StorageFormatter
 
@@ -82,17 +83,21 @@ fun ScopeSelectorScreen(
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val analysisProgress by viewModel.analysisProgress.collectAsStateWithLifecycle()
 
-    var hasPermission by remember {
-        mutableStateOf(GalleryPermissionHelper.hasGalleryPermission(context))
+    var accessLevel by remember {
+        mutableStateOf(GalleryPermissionHelper.getAccessLevel(context))
     }
+    val hasPermission = accessLevel != GalleryAccessLevel.NONE
     var permissionDeniedOnce by remember { mutableStateOf(false) }
 
     val permissionLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.RequestPermission()
-    ) { granted ->
-        hasPermission = granted
-        if (!granted) {
+        contract = ActivityResultContracts.RequestMultiplePermissions()
+    ) { _ ->
+        val updated = GalleryPermissionHelper.getAccessLevel(context)
+        accessLevel = updated
+        if (updated == GalleryAccessLevel.NONE) {
             permissionDeniedOnce = true
+        } else {
+            viewModel.loadFolders()
         }
     }
 
@@ -100,9 +105,12 @@ fun ScopeSelectorScreen(
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
-                val grantedNow = GalleryPermissionHelper.hasGalleryPermission(context)
-                if (grantedNow != hasPermission) {
-                    hasPermission = grantedNow
+                val updated = GalleryPermissionHelper.getAccessLevel(context)
+                if (updated != accessLevel) {
+                    accessLevel = updated
+                }
+                if (updated != GalleryAccessLevel.NONE) {
+                    viewModel.loadFolders()
                 }
             }
         }
@@ -110,8 +118,8 @@ fun ScopeSelectorScreen(
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
-    LaunchedEffect(hasPermission) {
-        if (hasPermission) {
+    LaunchedEffect(accessLevel) {
+        if (accessLevel != GalleryAccessLevel.NONE) {
             viewModel.loadFolders()
         }
     }
@@ -171,7 +179,7 @@ fun ScopeSelectorScreen(
                         deniedOnce = permissionDeniedOnce,
                         onRequestPermission = {
                             permissionLauncher.launch(
-                                GalleryPermissionHelper.requiredImagePermission()
+                                GalleryPermissionHelper.requiredPermissions()
                             )
                         },
                         onOpenSettings = {
@@ -192,12 +200,29 @@ fun ScopeSelectorScreen(
                 }
 
                 uiState.folders.isEmpty() -> {
-                    EmptyGalleryState(onRefresh = { viewModel.loadFolders() })
+                    EmptyGalleryState(
+                        isPartialAccess = accessLevel == GalleryAccessLevel.PARTIAL,
+                        onRequestFullAccess = {
+                            permissionLauncher.launch(
+                                GalleryPermissionHelper.requiredPermissions()
+                            )
+                        },
+                        onOpenSettings = {
+                            GalleryPermissionHelper.openAppSettings(context)
+                        },
+                        onRefresh = { viewModel.loadFolders() }
+                    )
                 }
 
                 else -> {
                     FolderSelectionList(
                         uiState = uiState,
+                        isPartialAccess = accessLevel == GalleryAccessLevel.PARTIAL,
+                        onRequestFullAccess = {
+                            permissionLauncher.launch(
+                                GalleryPermissionHelper.requiredPermissions()
+                            )
+                        },
                         onToggleAllGallery = viewModel::toggleAllGallery,
                         onToggleFolder = viewModel::toggleFolder
                     )
@@ -454,6 +479,8 @@ private fun PermissionRequiredContent(
 @Composable
 private fun FolderSelectionList(
     uiState: ScopeSelectorUiState,
+    isPartialAccess: Boolean,
+    onRequestFullAccess: () -> Unit,
     onToggleAllGallery: () -> Unit,
     onToggleFolder: (String) -> Unit
 ) {
@@ -462,6 +489,37 @@ private fun FolderSelectionList(
         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
+        if (isPartialAccess) {
+            item(key = "partial_access_banner") {
+                Card(
+                    colors = CardDefaults.cardColors(
+                        containerColor = MaterialTheme.colorScheme.secondaryContainer
+                    ),
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = "Acceso limitado: solo se muestran las fotos seleccionadas.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        TextButton(onClick = onRequestFullAccess) {
+                            Text(text = "Permitir todas")
+                        }
+                    }
+                }
+            }
+        }
+
         item(key = "all_gallery_card") {
             AllGalleryCard(
                 totalPhotos = uiState.totalPhotosCount,
@@ -738,6 +796,9 @@ private fun ErrorState(
 
 @Composable
 private fun EmptyGalleryState(
+    isPartialAccess: Boolean,
+    onRequestFullAccess: () -> Unit,
+    onOpenSettings: () -> Unit,
     onRefresh: () -> Unit
 ) {
     Column(
@@ -755,13 +816,38 @@ private fun EmptyGalleryState(
         )
         Spacer(modifier = Modifier.height(12.dp))
         Text(
-            text = "No se encontraron fotos en el dispositivo",
+            text = if (isPartialAccess) {
+                "Acceso limitado sin fotos seleccionadas"
+            } else {
+                "No se encontraron fotos en el dispositivo"
+            },
             style = MaterialTheme.typography.titleMedium,
             textAlign = TextAlign.Center
         )
+        Spacer(modifier = Modifier.height(8.dp))
+        Text(
+            text = if (isPartialAccess) {
+                "En Android 14+ elegiste acceso parcial a fotos. Concede «Permitir todo» para que naPhotoClean pueda listar todas tus carpetas."
+            } else {
+                "Comprueba que la app tiene permiso de «Permitir todo» en Fotos y vídeos dentro de los ajustes de Android."
+            },
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            textAlign = TextAlign.Center
+        )
         Spacer(modifier = Modifier.height(16.dp))
+        if (isPartialAccess) {
+            Button(onClick = onRequestFullAccess) {
+                Text(text = "Permitir acceso a todas las fotos")
+            }
+            Spacer(modifier = Modifier.height(8.dp))
+        }
         OutlinedButton(onClick = onRefresh) {
             Text(text = "Volver a buscar")
+        }
+        Spacer(modifier = Modifier.height(8.dp))
+        TextButton(onClick = onOpenSettings) {
+            Text(text = "Abrir ajustes de permisos")
         }
     }
 }
