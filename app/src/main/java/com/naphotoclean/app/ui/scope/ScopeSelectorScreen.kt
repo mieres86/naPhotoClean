@@ -36,6 +36,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
@@ -65,7 +66,8 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
 import com.naphotoclean.app.data.mediastore.MediaFolder
-import com.naphotoclean.app.data.repository.PhotoSyncResult
+import com.naphotoclean.app.domain.analyzer.AnalysisProgress
+import com.naphotoclean.app.domain.analyzer.AnalysisStatus
 import com.naphotoclean.app.ui.permissions.GalleryPermissionHelper
 import com.naphotoclean.app.util.StorageFormatter
 
@@ -73,11 +75,12 @@ import com.naphotoclean.app.util.StorageFormatter
 @Composable
 fun ScopeSelectorScreen(
     viewModel: ScopeSelectorViewModel,
-    onStartAnalysis: (bucketIds: Set<String>?, syncResult: PhotoSyncResult) -> Unit = { _, _ -> }
+    onAnalysisCompleted: (bucketIds: Set<String>?, progress: AnalysisProgress) -> Unit = { _, _ -> }
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val analysisProgress by viewModel.analysisProgress.collectAsStateWithLifecycle()
 
     var hasPermission by remember {
         mutableStateOf(GalleryPermissionHelper.hasGalleryPermission(context))
@@ -134,7 +137,7 @@ fun ScopeSelectorScreen(
                     if (hasPermission) {
                         IconButton(
                             onClick = { viewModel.loadFolders() },
-                            enabled = !uiState.isLoading && !uiState.isSyncing
+                            enabled = !uiState.isLoading && !analysisProgress.isRunning
                         ) {
                             Icon(
                                 imageVector = Icons.Outlined.Refresh,
@@ -150,9 +153,9 @@ fun ScopeSelectorScreen(
                 ScopeBottomBar(
                     selectedPhotosCount = uiState.selectedPhotosCount,
                     selectedSizeBytes = uiState.selectedSizeBytes,
-                    isSyncing = uiState.isSyncing,
-                    canStartAnalysis = uiState.canStartAnalysis,
-                    onAnalyzeClick = { viewModel.analyzeSelection(onStartAnalysis) }
+                    isAnalyzing = analysisProgress.isRunning,
+                    canStartAnalysis = uiState.canStartAnalysis(analysisProgress.isRunning),
+                    onAnalyzeClick = { viewModel.analyzeSelection(onAnalysisCompleted) }
                 )
             }
         }
@@ -203,12 +206,127 @@ fun ScopeSelectorScreen(
         }
     }
 
-    uiState.lastSyncResult?.let { syncResult ->
-        SyncReadyDialog(
-            syncResult = syncResult,
-            onDismiss = viewModel::dismissSyncSummary
+    if (analysisProgress.status != AnalysisStatus.IDLE) {
+        AnalysisProgressDialog(
+            progress = analysisProgress,
+            onCancel = viewModel::cancelAnalysis,
+            onDismiss = viewModel::dismissAnalysisDialog
         )
     }
+}
+
+@Composable
+private fun AnalysisProgressDialog(
+    progress: AnalysisProgress,
+    onCancel: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = {
+            if (!progress.isRunning) onDismiss()
+        },
+        title = {
+            Text(
+                text = when (progress.status) {
+                    AnalysisStatus.SYNCING -> "Sincronizando galería…"
+                    AnalysisStatus.ANALYZING -> "Analizando fotos en el dispositivo"
+                    AnalysisStatus.GROUPING -> "Agrupando fotos similares…"
+                    AnalysisStatus.COMPLETED -> "Análisis completado"
+                    AnalysisStatus.CANCELLED -> "Análisis cancelado"
+                    AnalysisStatus.ERROR -> "Error en el análisis"
+                    AnalysisStatus.IDLE -> ""
+                }
+            )
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                when (progress.status) {
+                    AnalysisStatus.SYNCING -> {
+                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                        Text(
+                            text = "Comprobando caché local en Room…",
+                            style = MaterialTheme.typography.bodyMedium
+                        )
+                    }
+
+                    AnalysisStatus.ANALYZING -> {
+                        LinearProgressIndicator(
+                            progress = { progress.progressFraction },
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Text(
+                            text = "Procesadas: ${progress.processedCount} / ${progress.totalToAnalyze}",
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.Medium
+                        )
+                        if (progress.currentFolderName.isNotBlank()) {
+                            Text(
+                                text = "Carpeta actual: ${progress.currentFolderName}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        if (progress.cachedCount > 0) {
+                            Text(
+                                text = "${progress.cachedCount} fotos reutilizadas desde caché Room",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                    }
+
+                    AnalysisStatus.GROUPING -> {
+                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                        Text(
+                            text = "Calculando distancia de Hamming y eligiendo la mejor foto de cada grupo…",
+                            style = MaterialTheme.typography.bodyMedium
+                        )
+                    }
+
+                    AnalysisStatus.COMPLETED -> {
+                        Text(text = "Total analizadas en el alcance: ${progress.totalInScope}")
+                        Text(text = "Grupos de similares: ${progress.similarGroupsFound} (${progress.similarPhotosCount} fotos)")
+                        Text(text = "Fotos sin personas: ${progress.withoutPeopleCount}")
+                        Text(text = "Fotos borrosas: ${progress.blurryCount}")
+                        Text(text = "Capturas de pantalla: ${progress.screenshotsCount}")
+                        if (progress.cachedCount > 0) {
+                            Text(
+                                text = "Reutilizadas de caché Room: ${progress.cachedCount}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                    }
+
+                    AnalysisStatus.CANCELLED -> {
+                        Text(
+                            text = "Se detuvo el escaneo tras procesar ${progress.processedCount} de ${progress.totalToAnalyze} fotos. El progreso ya guardado en Room se conservará para el próximo análisis."
+                        )
+                    }
+
+                    AnalysisStatus.ERROR -> {
+                        Text(
+                            text = progress.errorMessage ?: "Ocurrió un error al analizar las fotos.",
+                            color = MaterialTheme.colorScheme.error
+                        )
+                    }
+
+                    AnalysisStatus.IDLE -> Unit
+                }
+            }
+        },
+        confirmButton = {
+            if (progress.isRunning) {
+                TextButton(onClick = onCancel) {
+                    Text(text = "Cancelar")
+                }
+            } else {
+                TextButton(onClick = onDismiss) {
+                    Text(text = "Cerrar")
+                }
+            }
+        }
+    )
 }
 
 @Composable
@@ -496,7 +614,7 @@ private fun FolderItemCard(
 private fun ScopeBottomBar(
     selectedPhotosCount: Int,
     selectedSizeBytes: Long,
-    isSyncing: Boolean,
+    isAnalyzing: Boolean,
     canStartAnalysis: Boolean,
     onAnalyzeClick: () -> Unit
 ) {
@@ -532,14 +650,14 @@ private fun ScopeBottomBar(
                     onClick = onAnalyzeClick,
                     enabled = canStartAnalysis
                 ) {
-                    if (isSyncing) {
+                    if (isAnalyzing) {
                         CircularProgressIndicator(
                             modifier = Modifier.size(18.dp),
                             strokeWidth = 2.dp,
                             color = MaterialTheme.colorScheme.onPrimary
                         )
                         Spacer(modifier = Modifier.width(8.dp))
-                        Text(text = "Sincronizando…")
+                        Text(text = "Analizando…")
                     } else {
                         Icon(
                             imageVector = Icons.Outlined.AutoAwesome,
@@ -553,36 +671,6 @@ private fun ScopeBottomBar(
             }
         }
     }
-}
-
-@Composable
-private fun SyncReadyDialog(
-    syncResult: PhotoSyncResult,
-    onDismiss: () -> Unit
-) {
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(text = "Caché sincronizada") },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text(text = "Fotos en el alcance: ${syncResult.totalInScope}")
-                Text(text = "Nuevas o modificadas para analizar: ${syncResult.newOrModifiedCount}")
-                Text(text = "Reutilizadas desde caché Room: ${syncResult.cachedUnchangedCount}")
-                Text(text = "Eliminadas de caché (borradas en galería): ${syncResult.removedFromCacheCount}")
-                Spacer(modifier = Modifier.height(6.dp))
-                Text(
-                    text = "Hook listo para lanzar el motor de IA y detección de similares en la Fase 3.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-        },
-        confirmButton = {
-            TextButton(onClick = onDismiss) {
-                Text(text = "Entendido")
-            }
-        }
-    )
 }
 
 @Composable

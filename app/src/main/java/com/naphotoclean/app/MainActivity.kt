@@ -15,7 +15,7 @@ class MainActivity : ComponentActivity() {
         val app = application as NaPhotoCleanApp
         ScopeSelectorViewModel.Factory(
             mediaStoreRepository = app.mediaStoreRepository,
-            photoSyncRepository = app.photoSyncRepository
+            photoAnalysisEngine = app.photoAnalysisEngine
         )
     }
 
@@ -26,8 +26,8 @@ class MainActivity : ComponentActivity() {
             NaPhotoCleanTheme {
                 ScopeSelectorScreen(
                     viewModel = scopeSelectorViewModel,
-                    onStartAnalysis = { _, _ ->
-                        // Phase 3 hook: launch WorkManager on-device AI & similarity analysis
+                    onAnalysisCompleted = { _, _ ->
+                        // Phase 4 hook: navigate to Review & Safe Bulk Delete screen
                     }
                 )
             }

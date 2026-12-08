@@ -5,8 +5,8 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.naphotoclean.app.data.mediastore.MediaFolder
 import com.naphotoclean.app.data.mediastore.MediaStoreRepository
-import com.naphotoclean.app.data.repository.PhotoSyncRepository
-import com.naphotoclean.app.data.repository.PhotoSyncResult
+import com.naphotoclean.app.domain.analyzer.AnalysisProgress
+import com.naphotoclean.app.domain.analyzer.PhotoAnalysisEngine
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -18,8 +18,6 @@ data class ScopeSelectorUiState(
     val folders: List<MediaFolder> = emptyList(),
     val selectAllGallery: Boolean = true,
     val selectedBucketIds: Set<String> = emptySet(),
-    val isSyncing: Boolean = false,
-    val lastSyncResult: PhotoSyncResult? = null,
     val errorMessage: String? = null
 ) {
     val totalPhotosCount: Int
@@ -42,18 +40,21 @@ data class ScopeSelectorUiState(
             folders.filter { it.bucketId in selectedBucketIds }.sumOf { it.totalSizeBytes }
         }
 
-    val canStartAnalysis: Boolean
-        get() = !isLoading && !isSyncing && folders.isNotEmpty() &&
+    fun canStartAnalysis(isAnalysisRunning: Boolean): Boolean {
+        return !isLoading && !isAnalysisRunning && folders.isNotEmpty() &&
             (selectAllGallery || selectedBucketIds.isNotEmpty())
+    }
 }
 
 class ScopeSelectorViewModel(
     private val mediaStoreRepository: MediaStoreRepository,
-    private val photoSyncRepository: PhotoSyncRepository
+    private val photoAnalysisEngine: PhotoAnalysisEngine
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(ScopeSelectorUiState())
     val uiState: StateFlow<ScopeSelectorUiState> = _uiState.asStateFlow()
+
+    val analysisProgress: StateFlow<AnalysisProgress> = photoAnalysisEngine.progress
 
     fun loadFolders() {
         viewModelScope.launch {
@@ -88,8 +89,7 @@ class ScopeSelectorViewModel(
             val nextAll = !current.selectAllGallery
             current.copy(
                 selectAllGallery = nextAll,
-                selectedBucketIds = if (nextAll) emptySet() else current.selectedBucketIds,
-                lastSyncResult = null
+                selectedBucketIds = if (nextAll) emptySet() else current.selectedBucketIds
             )
         }
     }
@@ -111,58 +111,38 @@ class ScopeSelectorViewModel(
 
             current.copy(
                 selectAllGallery = allSelected,
-                selectedBucketIds = if (allSelected) emptySet() else baseSelection,
-                lastSyncResult = null
+                selectedBucketIds = if (allSelected) emptySet() else baseSelection
             )
         }
     }
 
-    /**
-     * Synchronizes the selected scope with Room cache and triggers [onAnalysisReady]
-     * hook for Phase 3 (AI & similarity engine).
-     */
     fun analyzeSelection(
-        onAnalysisReady: (bucketIds: Set<String>?, syncResult: PhotoSyncResult) -> Unit = { _, _ -> }
+        onAnalysisCompleted: (bucketIds: Set<String>?, progress: AnalysisProgress) -> Unit = { _, _ -> }
     ) {
         val state = _uiState.value
-        if (!state.canStartAnalysis) return
+        if (!state.canStartAnalysis(analysisProgress.value.isRunning)) return
 
         val scopeBuckets: Set<String>? = if (state.selectAllGallery) null else state.selectedBucketIds
-
-        viewModelScope.launch {
-            _uiState.update { it.copy(isSyncing = true, errorMessage = null) }
-            runCatching {
-                photoSyncRepository.syncScope(scopeBuckets)
-            }.onSuccess { syncResult ->
-                _uiState.update {
-                    it.copy(
-                        isSyncing = false,
-                        lastSyncResult = syncResult
-                    )
-                }
-                onAnalysisReady(scopeBuckets, syncResult)
-            }.onFailure { error ->
-                _uiState.update {
-                    it.copy(
-                        isSyncing = false,
-                        errorMessage = error.localizedMessage ?: "Error al sincronizar la galería."
-                    )
-                }
-            }
+        photoAnalysisEngine.startAnalysis(scopeBuckets) { completedProgress ->
+            onAnalysisCompleted(scopeBuckets, completedProgress)
         }
     }
 
-    fun dismissSyncSummary() {
-        _uiState.update { it.copy(lastSyncResult = null) }
+    fun cancelAnalysis() {
+        photoAnalysisEngine.cancel()
+    }
+
+    fun dismissAnalysisDialog() {
+        photoAnalysisEngine.reset()
     }
 
     class Factory(
         private val mediaStoreRepository: MediaStoreRepository,
-        private val photoSyncRepository: PhotoSyncRepository
+        private val photoAnalysisEngine: PhotoAnalysisEngine
     ) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
         override fun <T : ViewModel> create(modelClass: Class<T>): T {
-            return ScopeSelectorViewModel(mediaStoreRepository, photoSyncRepository) as T
+            return ScopeSelectorViewModel(mediaStoreRepository, photoAnalysisEngine) as T
         }
     }
 }

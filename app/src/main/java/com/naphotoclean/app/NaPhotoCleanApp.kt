@@ -4,6 +4,10 @@ import android.app.Application
 import com.naphotoclean.app.data.local.NaPhotoCleanDatabase
 import com.naphotoclean.app.data.mediastore.MediaStoreRepository
 import com.naphotoclean.app.data.repository.PhotoSyncRepository
+import com.naphotoclean.app.domain.analyzer.AnalyzerConfig
+import com.naphotoclean.app.domain.analyzer.MlKitPersonDetector
+import com.naphotoclean.app.domain.analyzer.PhotoAnalysisEngine
+import com.naphotoclean.app.domain.analyzer.ThumbnailLoader
 
 class NaPhotoCleanApp : Application() {
 
@@ -16,6 +20,9 @@ class NaPhotoCleanApp : Application() {
     lateinit var photoSyncRepository: PhotoSyncRepository
         private set
 
+    lateinit var photoAnalysisEngine: PhotoAnalysisEngine
+        private set
+
     override fun onCreate() {
         super.onCreate()
         database = NaPhotoCleanDatabase.getInstance(this)
@@ -23,6 +30,13 @@ class NaPhotoCleanApp : Application() {
         photoSyncRepository = PhotoSyncRepository(
             mediaStoreRepository = mediaStoreRepository,
             analyzedPhotoDao = database.analyzedPhotoDao()
+        )
+        photoAnalysisEngine = PhotoAnalysisEngine(
+            photoSyncRepository = photoSyncRepository,
+            analyzedPhotoDao = database.analyzedPhotoDao(),
+            thumbnailLoader = ThumbnailLoader(contentResolver),
+            personDetector = MlKitPersonDetector(),
+            config = AnalyzerConfig()
         )
     }
 }

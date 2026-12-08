@@ -2,6 +2,7 @@ package com.naphotoclean.app.data.local.dao
 
 import androidx.room.Dao
 import androidx.room.Query
+import androidx.room.Transaction
 import androidx.room.Upsert
 import com.naphotoclean.app.data.local.entity.AnalyzedPhotoEntity
 import kotlinx.coroutines.flow.Flow
@@ -10,6 +11,11 @@ data class CachedPhotoStamp(
     val mediaStoreId: Long,
     val dateModified: Long,
     val isAnalyzed: Boolean
+)
+
+data class SimilarityUpdate(
+    val mediaStoreId: Long,
+    val similarGroupId: String?
 )
 
 @Dao
@@ -29,6 +35,22 @@ interface AnalyzedPhotoDao {
 
     @Query("SELECT mediaStoreId, dateModified, isAnalyzed FROM analyzed_photos WHERE bucketId IN (:bucketIds)")
     suspend fun getStampsByBuckets(bucketIds: List<String>): List<CachedPhotoStamp>
+
+    @Query("SELECT * FROM analyzed_photos WHERE isAnalyzed = 1")
+    suspend fun getAllAnalyzed(): List<AnalyzedPhotoEntity>
+
+    @Query("SELECT * FROM analyzed_photos WHERE isAnalyzed = 1 AND bucketId IN (:bucketIds)")
+    suspend fun getAnalyzedByBuckets(bucketIds: List<String>): List<AnalyzedPhotoEntity>
+
+    @Query("UPDATE analyzed_photos SET similarGroupId = :similarGroupId WHERE mediaStoreId = :mediaStoreId")
+    suspend fun updateSimilarGroupId(mediaStoreId: Long, similarGroupId: String?)
+
+    @Transaction
+    suspend fun updateSimilarGroupIds(updates: List<SimilarityUpdate>) {
+        for (update in updates) {
+            updateSimilarGroupId(update.mediaStoreId, update.similarGroupId)
+        }
+    }
 
     @Query("SELECT * FROM analyzed_photos ORDER BY dateModified DESC")
     fun observeAll(): Flow<List<AnalyzedPhotoEntity>>
