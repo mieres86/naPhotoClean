@@ -71,15 +71,75 @@ class PhotoAnalysisEngine(
     private val analyzedPhotoDao: AnalyzedPhotoDao,
     private val thumbnailLoader: ThumbnailLoader,
     private val personDetector: MlKitPersonDetector,
-    private val config: AnalyzerConfig = AnalyzerConfig(),
+    initialConfig: AnalyzerConfig = AnalyzerConfig(),
     private val maxParallelism: Int = DEFAULT_MAX_PARALLELISM,
     private val dispatcher: CoroutineDispatcher = Dispatchers.Default
 ) {
+    @Volatile
+    private var config: AnalyzerConfig = initialConfig
+
     private val engineScope = CoroutineScope(SupervisorJob() + dispatcher)
     private var activeJob: Job? = null
 
     private val _progress = MutableStateFlow(AnalysisProgress())
     val progress: StateFlow<AnalysisProgress> = _progress.asStateFlow()
+
+    fun currentConfig(): AnalyzerConfig = config
+
+    fun updateConfig(newConfig: AnalyzerConfig) {
+        config = newConfig
+    }
+
+    /**
+     * Re-applies similarity (Hamming distance) and blur (Laplacian threshold) settings
+     * directly over already-cached Room records without re-decoding any bitmaps.
+     */
+    suspend fun reapplyThresholds(
+        bucketIds: Set<String>?,
+        newConfig: AnalyzerConfig
+    ) {
+        config = newConfig
+        val normalizedBuckets = bucketIds?.filter { it.isNotBlank() }?.toSet().orEmpty()
+        val analyzedInScope = if (normalizedBuckets.isEmpty()) {
+            analyzedPhotoDao.getAllAnalyzed()
+        } else {
+            analyzedPhotoDao.getAnalyzedByBuckets(normalizedBuckets.toList())
+        }
+
+        if (analyzedInScope.isEmpty()) return
+
+        val candidates = analyzedInScope.mapNotNull { entity ->
+            val hash = entity.dHash ?: return@mapNotNull null
+            SimilarityCandidate(
+                mediaStoreId = entity.mediaStoreId,
+                dHash = hash,
+                sharpnessScore = entity.sharpnessScore ?: 0.0,
+                sizeBytes = entity.sizeBytes
+            )
+        }
+
+        val assignments = SimilarityGrouper.buildGroupAssignments(
+            candidates = candidates,
+            maxHammingDistance = newConfig.maxHammingDistanceForSimilar
+        )
+
+        val updatedEntities = analyzedInScope.map { entity ->
+            val sharpness = entity.sharpnessScore
+            val blurry = if (sharpness != null && !entity.isScreenshot) {
+                PhotoClassifier.isBlurry(sharpness, newConfig)
+            } else {
+                false
+            }
+            entity.copy(
+                isBlurry = blurry,
+                similarGroupId = assignments[entity.mediaStoreId]
+            )
+        }
+
+        updatedEntities.chunked(DB_BATCH_SIZE).forEach { chunk ->
+            analyzedPhotoDao.upsertAll(chunk)
+        }
+    }
 
     fun startAnalysis(
         bucketIds: Set<String>?,

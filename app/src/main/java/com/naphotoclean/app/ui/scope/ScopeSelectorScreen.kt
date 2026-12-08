@@ -155,7 +155,7 @@ fun ScopeSelectorScreen(
                     selectedSizeBytes = uiState.selectedSizeBytes,
                     isAnalyzing = analysisProgress.isRunning,
                     canStartAnalysis = uiState.canStartAnalysis(analysisProgress.isRunning),
-                    onAnalyzeClick = { viewModel.analyzeSelection(onAnalysisCompleted) }
+                    onAnalyzeClick = { viewModel.analyzeSelection() }
                 )
             }
         }
@@ -207,9 +207,14 @@ fun ScopeSelectorScreen(
     }
 
     if (analysisProgress.status != AnalysisStatus.IDLE) {
+        val currentBuckets = if (uiState.selectAllGallery) null else uiState.selectedBucketIds
         AnalysisProgressDialog(
             progress = analysisProgress,
             onCancel = viewModel::cancelAnalysis,
+            onViewResults = {
+                viewModel.dismissAnalysisDialog()
+                onAnalysisCompleted(currentBuckets, analysisProgress)
+            },
             onDismiss = viewModel::dismissAnalysisDialog
         )
     }
@@ -219,6 +224,7 @@ fun ScopeSelectorScreen(
 private fun AnalysisProgressDialog(
     progress: AnalysisProgress,
     onCancel: () -> Unit,
+    onViewResults: () -> Unit,
     onDismiss: () -> Unit
 ) {
     AlertDialog(
@@ -316,11 +322,26 @@ private fun AnalysisProgressDialog(
             }
         },
         confirmButton = {
-            if (progress.isRunning) {
-                TextButton(onClick = onCancel) {
-                    Text(text = "Cancelar")
+            when {
+                progress.isRunning -> {
+                    TextButton(onClick = onCancel) {
+                        Text(text = "Cancelar")
+                    }
                 }
-            } else {
+                progress.status == AnalysisStatus.COMPLETED -> {
+                    Button(onClick = onViewResults) {
+                        Text(text = "Ver resultados")
+                    }
+                }
+                else -> {
+                    TextButton(onClick = onDismiss) {
+                        Text(text = "Cerrar")
+                    }
+                }
+            }
+        },
+        dismissButton = {
+            if (progress.status == AnalysisStatus.COMPLETED) {
                 TextButton(onClick = onDismiss) {
                     Text(text = "Cerrar")
                 }

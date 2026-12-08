@@ -36,7 +36,7 @@ class NaPhotoCleanApp : Application() {
             analyzedPhotoDao = database.analyzedPhotoDao(),
             thumbnailLoader = ThumbnailLoader(contentResolver),
             personDetector = MlKitPersonDetector(),
-            config = AnalyzerConfig()
+            initialConfig = AnalyzerConfig()
         )
     }
 }

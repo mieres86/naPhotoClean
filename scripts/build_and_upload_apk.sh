@@ -5,7 +5,7 @@ set -euo pipefail
 # Usage: ./scripts/build_and_upload_apk.sh [debug|release]
 
 BUILD_TYPE="${1:-debug}"
-DRIVE_FOLDER_ID="${DRIVE_APKS_FOLDER_ID:-1WnW2XZfxYLvrFCO-lA8b1Rlv_SR2f7Ix}"
+DRIVE_FOLDER_ID="${DRIVE_APKS_FOLDER_ID:-1c5P57MEPOIB3aPv51BdPwImGUsa8GpJ3}"
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
