@@ -1,0 +1,658 @@
+package com.naphotoclean.app.ui.scope
+
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.AutoAwesome
+import androidx.compose.material.icons.outlined.Folder
+import androidx.compose.material.icons.outlined.PhotoLibrary
+import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.outlined.Shield
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import coil.compose.AsyncImage
+import com.naphotoclean.app.data.mediastore.MediaFolder
+import com.naphotoclean.app.data.repository.PhotoSyncResult
+import com.naphotoclean.app.ui.permissions.GalleryPermissionHelper
+import com.naphotoclean.app.util.StorageFormatter
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun ScopeSelectorScreen(
+    viewModel: ScopeSelectorViewModel,
+    onStartAnalysis: (bucketIds: Set<String>?, syncResult: PhotoSyncResult) -> Unit = { _, _ -> }
+) {
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+
+    var hasPermission by remember {
+        mutableStateOf(GalleryPermissionHelper.hasGalleryPermission(context))
+    }
+    var permissionDeniedOnce by remember { mutableStateOf(false) }
+
+    val permissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        hasPermission = granted
+        if (!granted) {
+            permissionDeniedOnce = true
+        }
+    }
+
+    // Re-check permission when returning from system Settings
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                val grantedNow = GalleryPermissionHelper.hasGalleryPermission(context)
+                if (grantedNow != hasPermission) {
+                    hasPermission = grantedNow
+                }
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    LaunchedEffect(hasPermission) {
+        if (hasPermission) {
+            viewModel.loadFolders()
+        }
+    }
+
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                title = {
+                    Column {
+                        Text(
+                            text = "naPhotoClean",
+                            style = MaterialTheme.typography.titleLarge,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Text(
+                            text = "Selecciona carpetas o toda la galería",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                },
+                actions = {
+                    if (hasPermission) {
+                        IconButton(
+                            onClick = { viewModel.loadFolders() },
+                            enabled = !uiState.isLoading && !uiState.isSyncing
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Refresh,
+                                contentDescription = "Actualizar carpetas"
+                            )
+                        }
+                    }
+                }
+            )
+        },
+        bottomBar = {
+            if (hasPermission && uiState.folders.isNotEmpty()) {
+                ScopeBottomBar(
+                    selectedPhotosCount = uiState.selectedPhotosCount,
+                    selectedSizeBytes = uiState.selectedSizeBytes,
+                    isSyncing = uiState.isSyncing,
+                    canStartAnalysis = uiState.canStartAnalysis,
+                    onAnalyzeClick = { viewModel.analyzeSelection(onStartAnalysis) }
+                )
+            }
+        }
+    ) { innerPadding ->
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding)
+        ) {
+            when {
+                !hasPermission -> {
+                    PermissionRequiredContent(
+                        deniedOnce = permissionDeniedOnce,
+                        onRequestPermission = {
+                            permissionLauncher.launch(
+                                GalleryPermissionHelper.requiredImagePermission()
+                            )
+                        },
+                        onOpenSettings = {
+                            GalleryPermissionHelper.openAppSettings(context)
+                        }
+                    )
+                }
+
+                uiState.isLoading -> {
+                    LoadingState()
+                }
+
+                uiState.errorMessage != null -> {
+                    ErrorState(
+                        message = uiState.errorMessage!!,
+                        onRetry = { viewModel.loadFolders() }
+                    )
+                }
+
+                uiState.folders.isEmpty() -> {
+                    EmptyGalleryState(onRefresh = { viewModel.loadFolders() })
+                }
+
+                else -> {
+                    FolderSelectionList(
+                        uiState = uiState,
+                        onToggleAllGallery = viewModel::toggleAllGallery,
+                        onToggleFolder = viewModel::toggleFolder
+                    )
+                }
+            }
+        }
+    }
+
+    uiState.lastSyncResult?.let { syncResult ->
+        SyncReadyDialog(
+            syncResult = syncResult,
+            onDismiss = viewModel::dismissSyncSummary
+        )
+    }
+}
+
+@Composable
+private fun PermissionRequiredContent(
+    deniedOnce: Boolean,
+    onRequestPermission: () -> Unit,
+    onOpenSettings: () -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(24.dp),
+        verticalArrangement = Arrangement.Center,
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Surface(
+            shape = RoundedCornerShape(24.dp),
+            color = MaterialTheme.colorScheme.primaryContainer,
+            modifier = Modifier.size(80.dp)
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                Icon(
+                    imageVector = Icons.Outlined.PhotoLibrary,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                    modifier = Modifier.size(40.dp)
+                )
+            }
+        }
+
+        Spacer(modifier = Modifier.height(20.dp))
+
+        Text(
+            text = if (deniedOnce) {
+                "Permiso de galería denegado"
+            } else {
+                "Acceso a tus fotos"
+            },
+            style = MaterialTheme.typography.headlineSmall,
+            fontWeight = FontWeight.SemiBold,
+            textAlign = TextAlign.Center
+        )
+
+        Spacer(modifier = Modifier.height(10.dp))
+
+        Text(
+            text = if (deniedOnce) {
+                "Sin acceso a las imágenes del dispositivo no podemos listar tus carpetas ni detectar fotos duplicadas o borrosas. Puedes conceder el permiso de nuevo o activarlo desde Ajustes."
+            } else {
+                "naPhotoClean necesita leer tu galería para analizar fotos similares y sin personas. Todo el análisis ocurre 100 % en tu dispositivo, sin subir fotos a la nube."
+            },
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            textAlign = TextAlign.Center
+        )
+
+        Spacer(modifier = Modifier.height(12.dp))
+
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.Center
+        ) {
+            Icon(
+                imageVector = Icons.Outlined.Shield,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(18.dp)
+            )
+            Spacer(modifier = Modifier.width(6.dp))
+            Text(
+                text = "Privacidad garantizada · Procesamiento 100 % local",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.primary
+            )
+        }
+
+        Spacer(modifier = Modifier.height(28.dp))
+
+        Button(
+            onClick = onRequestPermission,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Text(text = "Conceder permiso de fotos")
+        }
+
+        if (deniedOnce) {
+            Spacer(modifier = Modifier.height(12.dp))
+            OutlinedButton(
+                onClick = onOpenSettings,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.Settings,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(text = "Abrir ajustes de la app")
+            }
+        }
+    }
+}
+
+@Composable
+private fun FolderSelectionList(
+    uiState: ScopeSelectorUiState,
+    onToggleAllGallery: () -> Unit,
+    onToggleFolder: (String) -> Unit
+) {
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        item(key = "all_gallery_card") {
+            AllGalleryCard(
+                totalPhotos = uiState.totalPhotosCount,
+                totalSizeBytes = uiState.totalSizeBytes,
+                folderCount = uiState.folders.size,
+                checked = uiState.selectAllGallery,
+                onClick = onToggleAllGallery
+            )
+        }
+
+        item(key = "folders_header") {
+            Text(
+                text = "Carpetas del dispositivo (${uiState.folders.size})",
+                style = MaterialTheme.typography.titleSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(top = 8.dp, bottom = 2.dp, start = 4.dp)
+            )
+        }
+
+        items(
+            items = uiState.folders,
+            key = { it.bucketId }
+        ) { folder ->
+            val isSelected = uiState.selectAllGallery || folder.bucketId in uiState.selectedBucketIds
+            FolderItemCard(
+                folder = folder,
+                checked = isSelected,
+                onClick = { onToggleFolder(folder.bucketId) }
+            )
+        }
+    }
+}
+
+@Composable
+private fun AllGalleryCard(
+    totalPhotos: Int,
+    totalSizeBytes: Long,
+    folderCount: Int,
+    checked: Boolean,
+    onClick: () -> Unit
+) {
+    val containerColor = if (checked) {
+        MaterialTheme.colorScheme.primaryContainer
+    } else {
+        MaterialTheme.colorScheme.surfaceContainerLow
+    }
+
+    Card(
+        onClick = onClick,
+        colors = CardDefaults.cardColors(containerColor = containerColor),
+        shape = RoundedCornerShape(16.dp),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(52.dp)
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = Icons.Outlined.PhotoLibrary,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onPrimary,
+                        modifier = Modifier.size(28.dp)
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.width(14.dp))
+
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "Toda la galería",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold
+                )
+                Spacer(modifier = Modifier.height(2.dp))
+                Text(
+                    text = "$totalPhotos fotos · ${StorageFormatter.formatBytes(totalSizeBytes)} · $folderCount carpetas",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+
+            Checkbox(
+                checked = checked,
+                onCheckedChange = { onClick() }
+            )
+        }
+    }
+}
+
+@Composable
+private fun FolderItemCard(
+    folder: MediaFolder,
+    checked: Boolean,
+    onClick: () -> Unit
+) {
+    Card(
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.surfaceContainerLow
+        ),
+        shape = RoundedCornerShape(14.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .clickable(onClick = onClick)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(12.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(56.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(MaterialTheme.colorScheme.surfaceVariant),
+                contentAlignment = Alignment.Center
+            ) {
+                if (folder.coverUri != null) {
+                    AsyncImage(
+                        model = folder.coverUri,
+                        contentDescription = folder.displayName,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                } else {
+                    Icon(
+                        imageVector = Icons.Outlined.Folder,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.width(14.dp))
+
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = folder.displayName,
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(
+                    text = "${folder.photoCount} fotos · ${StorageFormatter.formatBytes(folder.totalSizeBytes)}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+
+            Checkbox(
+                checked = checked,
+                onCheckedChange = { onClick() }
+            )
+        }
+    }
+}
+
+@Composable
+private fun ScopeBottomBar(
+    selectedPhotosCount: Int,
+    selectedSizeBytes: Long,
+    isSyncing: Boolean,
+    canStartAnalysis: Boolean,
+    onAnalyzeClick: () -> Unit
+) {
+    Surface(
+        tonalElevation = 4.dp,
+        shadowElevation = 6.dp
+    ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            HorizontalDivider()
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "$selectedPhotosCount fotos seleccionadas",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Text(
+                        text = StorageFormatter.formatBytes(selectedSizeBytes),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+
+                Spacer(modifier = Modifier.width(12.dp))
+
+                Button(
+                    onClick = onAnalyzeClick,
+                    enabled = canStartAnalysis
+                ) {
+                    if (isSyncing) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(18.dp),
+                            strokeWidth = 2.dp,
+                            color = MaterialTheme.colorScheme.onPrimary
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(text = "Sincronizando…")
+                    } else {
+                        Icon(
+                            imageVector = Icons.Outlined.AutoAwesome,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(text = "Analizar selección")
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SyncReadyDialog(
+    syncResult: PhotoSyncResult,
+    onDismiss: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(text = "Caché sincronizada") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(text = "Fotos en el alcance: ${syncResult.totalInScope}")
+                Text(text = "Nuevas o modificadas para analizar: ${syncResult.newOrModifiedCount}")
+                Text(text = "Reutilizadas desde caché Room: ${syncResult.cachedUnchangedCount}")
+                Text(text = "Eliminadas de caché (borradas en galería): ${syncResult.removedFromCacheCount}")
+                Spacer(modifier = Modifier.height(6.dp))
+                Text(
+                    text = "Hook listo para lanzar el motor de IA y detección de similares en la Fase 3.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) {
+                Text(text = "Entendido")
+            }
+        }
+    )
+}
+
+@Composable
+private fun LoadingState() {
+    Column(
+        modifier = Modifier.fillMaxSize(),
+        verticalArrangement = Arrangement.Center,
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        CircularProgressIndicator()
+        Spacer(modifier = Modifier.height(12.dp))
+        Text(
+            text = "Leyendo carpetas de la galería…",
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+    }
+}
+
+@Composable
+private fun ErrorState(
+    message: String,
+    onRetry: () -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(24.dp),
+        verticalArrangement = Arrangement.Center,
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Text(
+            text = message,
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.error,
+            textAlign = TextAlign.Center
+        )
+        Spacer(modifier = Modifier.height(16.dp))
+        Button(onClick = onRetry) {
+            Text(text = "Reintentar")
+        }
+    }
+}
+
+@Composable
+private fun EmptyGalleryState(
+    onRefresh: () -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(24.dp),
+        verticalArrangement = Arrangement.Center,
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Icon(
+            imageVector = Icons.Outlined.PhotoLibrary,
+            contentDescription = null,
+            modifier = Modifier.size(48.dp),
+            tint = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Spacer(modifier = Modifier.height(12.dp))
+        Text(
+            text = "No se encontraron fotos en el dispositivo",
+            style = MaterialTheme.typography.titleMedium,
+            textAlign = TextAlign.Center
+        )
+        Spacer(modifier = Modifier.height(16.dp))
+        OutlinedButton(onClick = onRefresh) {
+            Text(text = "Volver a buscar")
+        }
+    }
+}

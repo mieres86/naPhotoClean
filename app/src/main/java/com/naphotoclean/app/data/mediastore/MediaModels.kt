@@ -12,7 +12,7 @@ data class MediaFolder(
 
 data class PhotoItem(
     val mediaStoreId: Long,
-    val contentUri: Uri,
+    val contentUri: String,
     val displayName: String,
     val bucketId: String,
     val bucketName: String,
