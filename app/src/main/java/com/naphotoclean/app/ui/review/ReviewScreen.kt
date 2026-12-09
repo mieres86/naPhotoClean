@@ -20,8 +20,10 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -39,6 +41,7 @@ import androidx.compose.material.icons.outlined.AutoFixHigh
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.ImageSearch
 import androidx.compose.material.icons.outlined.Star
 import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material3.AlertDialog
@@ -94,6 +97,7 @@ import kotlin.math.roundToInt
 @Composable
 fun ReviewScreen(
     viewModel: ReviewViewModel,
+    onOpenSimilarSearch: (initialPhotoUri: String?) -> Unit = {},
     onNavigateBack: () -> Unit
 ) {
     val context = LocalContext.current
@@ -146,6 +150,12 @@ fun ReviewScreen(
                     }
                 },
                 actions = {
+                    IconButton(onClick = { onOpenSimilarSearch(null) }) {
+                        Icon(
+                            imageVector = Icons.Outlined.ImageSearch,
+                            contentDescription = "Buscar fotos similares"
+                        )
+                    }
                     IconButton(onClick = { showSettingsDialog = true }) {
                         Icon(
                             imageVector = Icons.Outlined.Tune,
@@ -248,6 +258,10 @@ fun ReviewScreen(
             photo = photo,
             isSelected = photo.mediaStoreId in uiState.selectedIds,
             onToggleSelect = { viewModel.togglePhotoSelection(photo.mediaStoreId) },
+            onSearchSimilar = {
+                viewModel.closePreview()
+                onOpenSimilarSearch(photo.contentUri)
+            },
             onDismiss = viewModel::closePreview
         )
     }
@@ -610,7 +624,11 @@ private fun TrashBottomBar(
         tonalElevation = 6.dp,
         shadowElevation = 8.dp
     ) {
-        Column(modifier = Modifier.fillMaxWidth()) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+        ) {
             HorizontalDivider()
             Row(
                 modifier = Modifier
@@ -670,6 +688,7 @@ private fun PhotoPreviewDialog(
     photo: AnalyzedPhotoEntity,
     isSelected: Boolean,
     onToggleSelect: () -> Unit,
+    onSearchSimilar: () -> Unit,
     onDismiss: () -> Unit
 ) {
     Dialog(
@@ -692,6 +711,7 @@ private fun PhotoPreviewDialog(
                     onClick = onDismiss,
                     modifier = Modifier
                         .align(Alignment.TopEnd)
+                        .statusBarsPadding()
                         .padding(16.dp)
                         .background(Color.Black.copy(alpha = 0.55f), CircleShape)
                 ) {
@@ -708,50 +728,70 @@ private fun PhotoPreviewDialog(
                         .align(Alignment.BottomCenter)
                         .fillMaxWidth()
                 ) {
-                    Row(
+                    Column(
                         modifier = Modifier
                             .fillMaxWidth()
+                            .navigationBarsPadding()
                             .padding(16.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = photo.displayName,
-                                style = MaterialTheme.typography.titleSmall,
-                                color = Color.White,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Text(
-                                text = "${photo.bucketName} · ${StorageFormatter.formatBytes(photo.sizeBytes)} · ${photo.width}×${photo.height}",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = Color.LightGray
-                            )
-                            photo.sharpnessScore?.let { score ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = "Nitidez: ${score.roundToInt()} · Personas: ${if (photo.hasPerson == true) "Sí (${photo.faceCount})" else "No"}",
-                                    style = MaterialTheme.typography.labelSmall,
+                                    text = photo.displayName,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = Color.White,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = "${photo.bucketName} · ${StorageFormatter.formatBytes(photo.sizeBytes)} · ${photo.width}×${photo.height}",
+                                    style = MaterialTheme.typography.bodySmall,
                                     color = Color.LightGray
                                 )
+                                photo.sharpnessScore?.let { score ->
+                                    Text(
+                                        text = "Nitidez: ${score.roundToInt()} · Personas: ${if (photo.hasPerson == true) "Sí (${photo.faceCount})" else "No"}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = Color.LightGray
+                                    )
+                                }
+                            }
+
+                            Spacer(modifier = Modifier.width(12.dp))
+
+                            if (isSelected) {
+                                OutlinedButton(onClick = onToggleSelect) {
+                                    Text(text = "Conservar", color = Color.White)
+                                }
+                            } else {
+                                Button(
+                                    onClick = onToggleSelect,
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = MaterialTheme.colorScheme.error
+                                    )
+                                ) {
+                                    Text(text = "Marcar")
+                                }
                             }
                         }
 
-                        Spacer(modifier = Modifier.width(12.dp))
-
-                        if (isSelected) {
-                            OutlinedButton(onClick = onToggleSelect) {
-                                Text(text = "Conservar", color = Color.White)
-                            }
-                        } else {
-                            Button(
-                                onClick = onToggleSelect,
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = MaterialTheme.colorScheme.error
-                                )
-                            ) {
-                                Text(text = "Marcar")
-                            }
+                        OutlinedButton(
+                            onClick = onSearchSimilar,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.ImageSearch,
+                                contentDescription = null,
+                                tint = Color.White,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(text = "Buscar similares a esta foto", color = Color.White)
                         }
                     }
                 }

@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -22,6 +23,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.Folder
+import androidx.compose.material.icons.outlined.ImageSearch
 import androidx.compose.material.icons.outlined.PhotoLibrary
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Settings
@@ -76,6 +78,7 @@ import com.naphotoclean.app.util.StorageFormatter
 @Composable
 fun ScopeSelectorScreen(
     viewModel: ScopeSelectorViewModel,
+    onOpenSimilarSearch: () -> Unit = {},
     onAnalysisCompleted: (bucketIds: Set<String>?, progress: AnalysisProgress) -> Unit = { _, _ -> }
 ) {
     val context = LocalContext.current
@@ -143,6 +146,15 @@ fun ScopeSelectorScreen(
                 },
                 actions = {
                     if (hasPermission) {
+                        IconButton(
+                            onClick = onOpenSimilarSearch,
+                            enabled = !analysisProgress.isRunning
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.ImageSearch,
+                                contentDescription = "Buscar fotos similares"
+                            )
+                        }
                         IconButton(
                             onClick = { viewModel.loadFolders() },
                             enabled = !uiState.isLoading && !analysisProgress.isRunning
@@ -223,6 +235,7 @@ fun ScopeSelectorScreen(
                                 GalleryPermissionHelper.requiredPermissions()
                             )
                         },
+                        onOpenSimilarSearch = onOpenSimilarSearch,
                         onToggleAllGallery = viewModel::toggleAllGallery,
                         onToggleFolder = viewModel::toggleFolder
                     )
@@ -481,6 +494,7 @@ private fun FolderSelectionList(
     uiState: ScopeSelectorUiState,
     isPartialAccess: Boolean,
     onRequestFullAccess: () -> Unit,
+    onOpenSimilarSearch: () -> Unit,
     onToggleAllGallery: () -> Unit,
     onToggleFolder: (String) -> Unit
 ) {
@@ -515,6 +529,53 @@ private fun FolderSelectionList(
                         TextButton(onClick = onRequestFullAccess) {
                             Text(text = "Permitir todas")
                         }
+                    }
+                }
+            }
+        }
+
+        item(key = "similar_search_shortcut") {
+            Card(
+                onClick = onOpenSimilarSearch,
+                colors = CardDefaults.cardColors(
+                    containerColor = MaterialTheme.colorScheme.secondaryContainer
+                ),
+                shape = RoundedCornerShape(16.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(14.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.secondary,
+                        modifier = Modifier.size(44.dp)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Outlined.ImageSearch,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSecondary,
+                                modifier = Modifier.size(24.dp)
+                            )
+                        }
+                    }
+                    Spacer(modifier = Modifier.width(12.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Buscar similares a una foto",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer
+                        )
+                        Text(
+                            text = "Elige una imagen y filtra por % de similitud",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.8f)
+                        )
                     }
                 }
             }
@@ -701,7 +762,11 @@ private fun ScopeBottomBar(
         tonalElevation = 4.dp,
         shadowElevation = 6.dp
     ) {
-        Column(modifier = Modifier.fillMaxWidth()) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+        ) {
             HorizontalDivider()
             Row(
                 modifier = Modifier

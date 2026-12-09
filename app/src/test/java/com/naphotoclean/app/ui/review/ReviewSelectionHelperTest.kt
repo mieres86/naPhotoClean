@@ -10,6 +10,7 @@ class ReviewSelectionHelperTest {
         id: Long,
         groupId: String?,
         sharpness: Double,
+        dateModified: Long = 100L,
         size: Long = 1000L
     ) = AnalyzedPhotoEntity(
         mediaStoreId = id,
@@ -17,7 +18,7 @@ class ReviewSelectionHelperTest {
         displayName = "IMG_$id.jpg",
         bucketId = "camera",
         bucketName = "Camera",
-        dateModified = 100L,
+        dateModified = dateModified,
         sizeBytes = size,
         sharpnessScore = sharpness,
         similarGroupId = groupId,
@@ -25,17 +26,19 @@ class ReviewSelectionHelperTest {
     )
 
     @Test
-    fun `preselects duplicates while keeping sharpest best photo unmarked`() {
+    fun `preselects duplicates while keeping sharpest best photo unmarked and sorts newest first`() {
         val photos = listOf(
-            entity(id = 1L, groupId = "sim_2", sharpness = 110.0),
-            entity(id = 2L, groupId = "sim_2", sharpness = 260.0),
-            entity(id = 3L, groupId = "sim_2", sharpness = 80.0),
-            entity(id = 4L, groupId = null, sharpness = 200.0)
+            entity(id = 1L, groupId = "sim_2", sharpness = 110.0, dateModified = 100L),
+            entity(id = 2L, groupId = "sim_2", sharpness = 260.0, dateModified = 200L),
+            entity(id = 3L, groupId = "sim_2", sharpness = 80.0, dateModified = 300L),
+            entity(id = 4L, groupId = null, sharpness = 200.0, dateModified = 400L)
         )
 
         val groups = ReviewSelectionHelper.buildSimilarGroups(photos)
         assertEquals(1, groups.size)
         assertEquals(2L, groups.first().bestPhotoId)
+        // Chronological order: newest (300L) -> 200L -> oldest (100L)
+        assertEquals(listOf(3L, 2L, 1L), groups.first().photos.map { it.mediaStoreId })
 
         val duplicates = ReviewSelectionHelper.duplicateIdsExcludingBest(groups)
         assertEquals(setOf(1L, 3L), duplicates)

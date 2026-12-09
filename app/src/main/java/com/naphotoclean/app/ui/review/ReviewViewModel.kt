@@ -101,13 +101,13 @@ class ReviewViewModel(
                 val similarGroups = ReviewSelectionHelper.buildSimilarGroups(analyzed)
                 val withoutPeople = analyzed
                     .filter { it.hasPerson == false }
-                    .sortedByDescending { it.sizeBytes }
+                    .sortedWith(compareByDescending<AnalyzedPhotoEntity> { it.dateModified }.thenByDescending { it.mediaStoreId })
                 val screenshots = analyzed
                     .filter { it.isScreenshot }
-                    .sortedByDescending { it.dateModified }
+                    .sortedWith(compareByDescending<AnalyzedPhotoEntity> { it.dateModified }.thenByDescending { it.mediaStoreId })
                 val blurry = analyzed
                     .filter { it.isBlurry }
-                    .sortedBy { it.sharpnessScore ?: Double.MAX_VALUE }
+                    .sortedWith(compareByDescending<AnalyzedPhotoEntity> { it.dateModified }.thenByDescending { it.mediaStoreId })
 
                 val validIds = analyzed.mapTo(mutableSetOf()) { it.mediaStoreId }
                 _uiState.update { current ->

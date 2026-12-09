@@ -35,20 +35,23 @@ object ReviewSelectionHelper {
             .values
             .filter { it.size >= 2 }
             .map { members ->
-                val ordered = members.sortedWith(
-                    compareByDescending<AnalyzedPhotoEntity> { it.sharpnessScore ?: Double.NEGATIVE_INFINITY }
-                        .thenByDescending { it.sizeBytes }
-                        .thenBy { it.mediaStoreId }
+                val bestPhoto = members.maxWith(
+                    compareBy<AnalyzedPhotoEntity> { it.sharpnessScore ?: Double.NEGATIVE_INFINITY }
+                        .thenBy { it.sizeBytes }
+                        .thenByDescending { it.dateModified }
                 )
-                val bestId = ordered.first().mediaStoreId
+                val chronological = members.sortedWith(
+                    compareByDescending<AnalyzedPhotoEntity> { it.dateModified }
+                        .thenByDescending { it.mediaStoreId }
+                )
                 SimilarGroupUi(
-                    groupId = ordered.first().similarGroupId!!,
-                    bestPhotoId = bestId,
-                    photos = ordered,
-                    totalSizeBytes = ordered.sumOf { it.sizeBytes }
+                    groupId = bestPhoto.similarGroupId!!,
+                    bestPhotoId = bestPhoto.mediaStoreId,
+                    photos = chronological,
+                    totalSizeBytes = chronological.sumOf { it.sizeBytes }
                 )
             }
-            .sortedByDescending { it.totalSizeBytes }
+            .sortedByDescending { group -> group.photos.maxOf { it.dateModified } }
     }
 
     /**

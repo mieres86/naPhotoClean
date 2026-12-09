@@ -10,11 +10,20 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import com.naphotoclean.app.domain.analyzer.ThumbnailLoader
 import com.naphotoclean.app.ui.review.ReviewScreen
 import com.naphotoclean.app.ui.review.ReviewViewModel
 import com.naphotoclean.app.ui.scope.ScopeSelectorScreen
 import com.naphotoclean.app.ui.scope.ScopeSelectorViewModel
+import com.naphotoclean.app.ui.search.SimilarSearchScreen
+import com.naphotoclean.app.ui.search.SimilarSearchViewModel
 import com.naphotoclean.app.ui.theme.NaPhotoCleanTheme
+
+private enum class AppDestination {
+    SCOPE,
+    REVIEW,
+    SIMILAR_SEARCH
+}
 
 class MainActivity : ComponentActivity() {
 
@@ -35,33 +44,78 @@ class MainActivity : ComponentActivity() {
         )
     }
 
+    private val similarSearchViewModel: SimilarSearchViewModel by viewModels {
+        val app = application as NaPhotoCleanApp
+        SimilarSearchViewModel.Factory(
+            mediaStoreRepository = app.mediaStoreRepository,
+            analyzedPhotoDao = app.database.analyzedPhotoDao(),
+            thumbnailLoader = ThumbnailLoader(contentResolver),
+            contentResolver = contentResolver
+        )
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         setContent {
             NaPhotoCleanTheme {
-                var showingReview by rememberSaveable { mutableStateOf(false) }
+                var currentDestination by rememberSaveable { mutableStateOf(AppDestination.SCOPE) }
+                var previousDestination by rememberSaveable { mutableStateOf(AppDestination.SCOPE) }
 
-                if (showingReview) {
-                    BackHandler {
-                        showingReview = false
-                        scopeSelectorViewModel.loadFolders()
+                when (currentDestination) {
+                    AppDestination.SCOPE -> {
+                        ScopeSelectorScreen(
+                            viewModel = scopeSelectorViewModel,
+                            onOpenSimilarSearch = {
+                                previousDestination = AppDestination.SCOPE
+                                currentDestination = AppDestination.SIMILAR_SEARCH
+                            },
+                            onAnalysisCompleted = { bucketIds, _ ->
+                                reviewViewModel.bindScope(bucketIds)
+                                currentDestination = AppDestination.REVIEW
+                            }
+                        )
                     }
-                    ReviewScreen(
-                        viewModel = reviewViewModel,
-                        onNavigateBack = {
-                            showingReview = false
+
+                    AppDestination.REVIEW -> {
+                        BackHandler {
+                            currentDestination = AppDestination.SCOPE
                             scopeSelectorViewModel.loadFolders()
                         }
-                    )
-                } else {
-                    ScopeSelectorScreen(
-                        viewModel = scopeSelectorViewModel,
-                        onAnalysisCompleted = { bucketIds, _ ->
-                            reviewViewModel.bindScope(bucketIds)
-                            showingReview = true
+                        ReviewScreen(
+                            viewModel = reviewViewModel,
+                            onOpenSimilarSearch = { initialPhotoUri ->
+                                previousDestination = AppDestination.REVIEW
+                                if (!initialPhotoUri.isNullOrBlank()) {
+                                    similarSearchViewModel.setReferencePhotoAndSearch(initialPhotoUri)
+                                }
+                                currentDestination = AppDestination.SIMILAR_SEARCH
+                            },
+                            onNavigateBack = {
+                                currentDestination = AppDestination.SCOPE
+                                scopeSelectorViewModel.loadFolders()
+                            }
+                        )
+                    }
+
+                    AppDestination.SIMILAR_SEARCH -> {
+                        BackHandler {
+                            similarSearchViewModel.cancelSearch()
+                            currentDestination = previousDestination
+                            if (previousDestination == AppDestination.SCOPE) {
+                                scopeSelectorViewModel.loadFolders()
+                            }
                         }
-                    )
+                        SimilarSearchScreen(
+                            viewModel = similarSearchViewModel,
+                            onNavigateBack = {
+                                currentDestination = previousDestination
+                                if (previousDestination == AppDestination.SCOPE) {
+                                    scopeSelectorViewModel.loadFolders()
+                                }
+                            }
+                        )
+                    }
                 }
             }
         }
