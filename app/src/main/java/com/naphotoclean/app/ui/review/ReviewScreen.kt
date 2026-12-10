@@ -471,6 +471,22 @@ fun ReviewScreen(
         )
     }
 
+    uiState.comparePair?.let { (photoA, photoB) ->
+        ComparePhotosDialog(
+            photoA = photoA,
+            photoB = photoB,
+            onKeepAAndMarkB = {
+                viewModel.selectSingleForTrash(photoB.mediaStoreId)
+                viewModel.closeComparePair()
+            },
+            onKeepBAndMarkA = {
+                viewModel.selectSingleForTrash(photoA.mediaStoreId)
+                viewModel.closeComparePair()
+            },
+            onDismiss = viewModel::closeComparePair
+        )
+    }
+
     if (showLegacyDeleteConfirm) {
         AlertDialog(
             onDismissRequest = { showLegacyDeleteConfirm = false },

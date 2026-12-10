@@ -10,13 +10,16 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.naphotoclean.app.domain.analyzer.ThumbnailLoader
+import com.naphotoclean.app.ui.protectedlist.ProtectedListScreen
 import com.naphotoclean.app.ui.review.ReviewScreen
 import com.naphotoclean.app.ui.review.ReviewViewModel
 import com.naphotoclean.app.ui.scope.ScopeSelectorScreen
 import com.naphotoclean.app.ui.scope.ScopeSelectorViewModel
 import com.naphotoclean.app.ui.search.SimilarSearchScreen
 import com.naphotoclean.app.ui.search.SimilarSearchViewModel
+import com.naphotoclean.app.ui.swipe.SwipeReviewScreen
 import com.naphotoclean.app.ui.theme.NaPhotoCleanTheme
 import com.naphotoclean.app.ui.trash.TrashScreen
 import com.naphotoclean.app.ui.trash.TrashViewModel
@@ -24,6 +27,8 @@ import com.naphotoclean.app.ui.trash.TrashViewModel
 private enum class AppDestination {
     SCOPE,
     REVIEW,
+    SWIPE,
+    PROTECTED,
     SIMILAR_SEARCH,
     TRASH
 }
@@ -69,10 +74,13 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        val app = application as NaPhotoCleanApp
+
         setContent {
             NaPhotoCleanTheme {
                 var currentDestination by rememberSaveable { mutableStateOf(AppDestination.SCOPE) }
                 var previousDestination by rememberSaveable { mutableStateOf(AppDestination.SCOPE) }
+                val reviewState by reviewViewModel.uiState.collectAsStateWithLifecycle()
 
                 when (currentDestination) {
                     AppDestination.SCOPE -> {
@@ -115,10 +123,40 @@ class MainActivity : ComponentActivity() {
                                 previousDestination = AppDestination.REVIEW
                                 currentDestination = AppDestination.TRASH
                             },
+                            onOpenSwipeMode = {
+                                currentDestination = AppDestination.SWIPE
+                            },
+                            onOpenProtectedList = {
+                                previousDestination = AppDestination.REVIEW
+                                currentDestination = AppDestination.PROTECTED
+                            },
                             onNavigateBack = {
                                 currentDestination = AppDestination.SCOPE
                                 scopeSelectorViewModel.loadFolders()
                             }
+                        )
+                    }
+
+                    AppDestination.SWIPE -> {
+                        BackHandler { currentDestination = AppDestination.REVIEW }
+                        SwipeReviewScreen(
+                            items = reviewState.visiblePhotos,
+                            onProtectItem = { id, isProtected ->
+                                reviewViewModel.setProtected(id, isProtected)
+                            },
+                            onPrepareTrashUris = { ids -> reviewViewModel.prepareTrashBatch(ids) },
+                            onTrashConfirmed = { reviewViewModel.onTrashRequestConfirmed() },
+                            onTrashCancelled = { reviewViewModel.onTrashRequestCancelled() },
+                            onExit = { currentDestination = AppDestination.REVIEW }
+                        )
+                    }
+
+                    AppDestination.PROTECTED -> {
+                        BackHandler { currentDestination = previousDestination }
+                        ProtectedListScreen(
+                            protectedFlow = app.database.analyzedPhotoDao().observeProtected(),
+                            onUnprotect = { id -> reviewViewModel.setProtected(id, false) },
+                            onNavigateBack = { currentDestination = previousDestination }
                         )
                     }
 
