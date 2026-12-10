@@ -46,6 +46,7 @@ data class AnalysisProgress(
     val withoutPeopleCount: Int = 0,
     val blurryCount: Int = 0,
     val screenshotsCount: Int = 0,
+    val memesCount: Int = 0,
     val latestSessionId: Long = 0L,
     val errorMessage: String? = null
 ) {
@@ -64,14 +65,16 @@ data class AnalysisProgress(
 
 /**
  * On-device photo analysis engine using bounded parallelism on [Dispatchers.Default].
- * Processes only uncached or modified photos, recycles bitmaps immediately, persists
- * results incrementally to Room, and groups visually similar photos via dHash Hamming distance.
+ * Processes only uncached or modified photos (plus incremental meme-only passes for
+ * photos cached in earlier versions), recycles bitmaps immediately, persists results
+ * incrementally to Room, and groups visually similar photos via dHash Hamming distance.
  */
 class PhotoAnalysisEngine(
     private val photoSyncRepository: PhotoSyncRepository,
     private val analyzedPhotoDao: AnalyzedPhotoDao,
     private val thumbnailLoader: ThumbnailLoader,
     private val personDetector: MlKitPersonDetector,
+    private val memeDetector: MemeDetector,
     initialConfig: AnalyzerConfig = AnalyzerConfig(),
     private val maxParallelism: Int = DEFAULT_MAX_PARALLELISM,
     private val dispatcher: CoroutineDispatcher = Dispatchers.Default
@@ -92,7 +95,7 @@ class PhotoAnalysisEngine(
     }
 
     /**
-     * Re-applies similarity (Hamming distance) and blur (Laplacian threshold) settings
+     * Re-applies similarity (Hamming distance), blur (Laplacian threshold), and meme sensitivity
      * directly over already-cached Room records without re-decoding any bitmaps.
      */
     suspend fun reapplyThresholds(
@@ -131,8 +134,10 @@ class PhotoAnalysisEngine(
             } else {
                 false
             }
+            val meme = entity.memeAnalyzed && entity.memeScore >= newConfig.memeScoreThreshold
             entity.copy(
                 isBlurry = blurry,
+                isMeme = meme,
                 similarGroupId = assignments[entity.mediaStoreId]
             )
         }
@@ -183,21 +188,37 @@ class PhotoAnalysisEngine(
                 bucketIds = if (normalizedBuckets.isEmpty()) null else normalizedBuckets
             )
 
-            val pending = syncResult.pendingAnalysisPhotos
+            val pendingFull = syncResult.pendingAnalysisPhotos
+            val pendingFullIds = pendingFull.mapTo(HashSet()) { it.mediaStoreId }
+
+            // Incremental pass for photos cached in older versions that lack meme analysis
+            val pendingMemeOnly = (if (normalizedBuckets.isEmpty()) {
+                analyzedPhotoDao.getPendingMemeAnalysis()
+            } else {
+                analyzedPhotoDao.getPendingMemeAnalysisByBuckets(normalizedBuckets.toList())
+            }).filter { it.mediaStoreId !in pendingFullIds }
+
+            val totalWork = pendingFull.size + pendingMemeOnly.size
+
             _progress.update {
                 it.copy(
                     status = AnalysisStatus.ANALYZING,
                     processedCount = 0,
-                    totalToAnalyze = pending.size,
+                    totalToAnalyze = totalWork,
                     totalInScope = syncResult.totalInScope,
                     cachedCount = syncResult.cachedUnchangedCount,
-                    currentFolderName = pending.firstOrNull()?.bucketName.orEmpty(),
+                    currentFolderName = pendingFull.firstOrNull()?.bucketName
+                        ?: pendingMemeOnly.firstOrNull()?.bucketName.orEmpty(),
                     latestSessionId = sessionId
                 )
             }
 
-            if (pending.isNotEmpty()) {
-                processPendingPhotos(pending, sessionId)
+            val processedCounter = AtomicInteger(0)
+            if (pendingFull.isNotEmpty()) {
+                processPendingPhotos(pendingFull, sessionId, processedCounter)
+            }
+            if (pendingMemeOnly.isNotEmpty()) {
+                processPendingMemeOnly(pendingMemeOnly, processedCounter)
             }
 
             // Group similar photos across all analyzed photos in the selected scope
@@ -237,8 +258,8 @@ class PhotoAnalysisEngine(
 
             val finalState = AnalysisProgress(
                 status = AnalysisStatus.COMPLETED,
-                processedCount = pending.size,
-                totalToAnalyze = pending.size,
+                processedCount = totalWork,
+                totalToAnalyze = totalWork,
                 totalInScope = syncResult.totalInScope,
                 cachedCount = syncResult.cachedUnchangedCount,
                 currentFolderName = "",
@@ -247,6 +268,7 @@ class PhotoAnalysisEngine(
                 withoutPeopleCount = analyzedInScope.count { it.hasPerson == false },
                 blurryCount = analyzedInScope.count { it.isBlurry },
                 screenshotsCount = analyzedInScope.count { it.isScreenshot },
+                memesCount = analyzedInScope.count { it.isMeme },
                 latestSessionId = sessionId
             )
             _progress.value = finalState
@@ -264,11 +286,13 @@ class PhotoAnalysisEngine(
         }
     }
 
-    private suspend fun processPendingPhotos(pending: List<PhotoItem>, sessionId: Long) {
+    private suspend fun processPendingPhotos(
+        pending: List<PhotoItem>,
+        sessionId: Long,
+        processedCounter: AtomicInteger
+    ) {
         val semaphore = Semaphore(permits = maxParallelism.coerceAtLeast(1))
-        val processedCounter = AtomicInteger(0)
 
-        // Process in DB chunks so partial progress is persisted even if the user cancels
         for (chunk in pending.chunked(DB_BATCH_SIZE)) {
             val analyzedEntities = coroutineScope {
                 chunk.map { photo ->
@@ -295,6 +319,66 @@ class PhotoAnalysisEngine(
         }
     }
 
+    private suspend fun processPendingMemeOnly(
+        pending: List<AnalyzedPhotoEntity>,
+        processedCounter: AtomicInteger
+    ) {
+        val semaphore = Semaphore(permits = maxParallelism.coerceAtLeast(1))
+
+        for (chunk in pending.chunked(DB_BATCH_SIZE)) {
+            val updatedEntities = coroutineScope {
+                chunk.map { entity ->
+                    async(dispatcher) {
+                        semaphore.withPermit {
+                            if (!isActive) return@withPermit null
+                            val updated = analyzeMemeOnly(entity)
+                            val done = processedCounter.incrementAndGet()
+                            _progress.update { current ->
+                                current.copy(
+                                    processedCount = done,
+                                    currentFolderName = entity.bucketName
+                                )
+                            }
+                            updated
+                        }
+                    }
+                }.awaitAll().filterNotNull()
+            }
+
+            if (updatedEntities.isNotEmpty()) {
+                analyzedPhotoDao.upsertAll(updatedEntities)
+            }
+        }
+    }
+
+    private suspend fun analyzeMemeOnly(entity: AnalyzedPhotoEntity): AnalyzedPhotoEntity {
+        val bitmap = thumbnailLoader.loadThumbnail(
+            contentUriString = entity.contentUri,
+            targetSizePx = config.thumbnailSizePx
+        ) ?: return entity.copy(isMeme = false, memeScore = 0, memeAnalyzed = true)
+
+        return try {
+            val memeResult = memeDetector.detect(
+                contentUriString = entity.contentUri,
+                bucketName = entity.bucketName,
+                relativePath = null,
+                width = entity.width,
+                height = entity.height,
+                bitmap = bitmap,
+                threshold = config.memeScoreThreshold
+            )
+            entity.copy(
+                isMeme = memeResult.isMeme,
+                memeScore = memeResult.score,
+                memeAnalyzed = true
+            )
+        } finally {
+            if (!bitmap.isRecycled) {
+                bitmap.recycle()
+            }
+        }
+    }
+
     private suspend fun analyzeSinglePhoto(photo: PhotoItem, sessionId: Long): AnalyzedPhotoEntity {
         val bitmap = thumbnailLoader.loadThumbnail(
             contentUriString = photo.contentUri,
@@ -316,7 +400,10 @@ class PhotoAnalysisEngine(
                 isAnalyzed = true,
                 analyzedAt = System.currentTimeMillis(),
                 isReviewed = false,
-                analysisSessionId = sessionId
+                analysisSessionId = sessionId,
+                isMeme = false,
+                memeScore = 0,
+                memeAnalyzed = true
             )
         }
 
@@ -324,6 +411,15 @@ class PhotoAnalysisEngine(
             val dHash = PerceptualHasher.computeDHash(bitmap)
             val sharpness = SharpnessCalculator.computeSharpness(bitmap)
             val personResult = personDetector.detect(bitmap)
+            val memeResult = memeDetector.detect(
+                contentUriString = photo.contentUri,
+                bucketName = photo.bucketName,
+                relativePath = photo.relativePath,
+                width = photo.width,
+                height = photo.height,
+                bitmap = bitmap,
+                threshold = config.memeScoreThreshold
+            )
             val isScreenshot = PhotoClassifier.isScreenshot(photo)
             val isBlurry = !isScreenshot && PhotoClassifier.isBlurry(sharpness, config)
 
@@ -346,7 +442,10 @@ class PhotoAnalysisEngine(
                 isAnalyzed = true,
                 analyzedAt = System.currentTimeMillis(),
                 isReviewed = false,
-                analysisSessionId = sessionId
+                analysisSessionId = sessionId,
+                isMeme = memeResult.isMeme,
+                memeScore = memeResult.score,
+                memeAnalyzed = true
             )
         } finally {
             if (!bitmap.isRecycled) {

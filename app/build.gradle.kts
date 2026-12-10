@@ -13,8 +13,8 @@ android {
         applicationId = "com.naphotoclean.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 4
-        versionName = "1.2.0"
+        versionCode = 5
+        versionName = "1.3.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -70,13 +70,15 @@ dependencies {
     implementation(libs.androidx.room.ktx)
     ksp(libs.androidx.room.compiler)
 
-    // Background processing
+    // Background processing & EXIF
     implementation(libs.androidx.work.runtime.ktx)
+    implementation(libs.androidx.exifinterface)
     implementation(libs.kotlinx.coroutines.android)
     implementation(libs.kotlinx.coroutines.play.services)
 
-    // On-device AI (ML Kit Face Detection)
+    // On-device AI (ML Kit Face Detection & Text Recognition)
     implementation(libs.mlkit.face.detection)
+    implementation(libs.mlkit.text.recognition)
 
     // Image loading
     implementation(libs.coil.compose)

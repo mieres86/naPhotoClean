@@ -6,6 +6,7 @@ import com.naphotoclean.app.data.mediastore.MediaStoreRepository
 import com.naphotoclean.app.data.preferences.TrashRetentionPreferences
 import com.naphotoclean.app.data.repository.PhotoSyncRepository
 import com.naphotoclean.app.domain.analyzer.AnalyzerConfig
+import com.naphotoclean.app.domain.analyzer.MemeDetector
 import com.naphotoclean.app.domain.analyzer.MlKitPersonDetector
 import com.naphotoclean.app.domain.analyzer.PhotoAnalysisEngine
 import com.naphotoclean.app.domain.analyzer.ThumbnailLoader
@@ -41,6 +42,7 @@ class NaPhotoCleanApp : Application() {
             analyzedPhotoDao = database.analyzedPhotoDao(),
             thumbnailLoader = ThumbnailLoader(contentResolver),
             personDetector = MlKitPersonDetector(),
+            memeDetector = MemeDetector(contentResolver),
             initialConfig = AnalyzerConfig()
         )
         trashRetentionPreferences = TrashRetentionPreferences(this)

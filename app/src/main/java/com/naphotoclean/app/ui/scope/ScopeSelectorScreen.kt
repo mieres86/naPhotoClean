@@ -81,6 +81,7 @@ fun ScopeSelectorScreen(
     viewModel: ScopeSelectorViewModel,
     onOpenSimilarSearch: () -> Unit = {},
     onOpenTrash: () -> Unit = {},
+    onOpenGallery: (bucketIds: Set<String>?) -> Unit = {},
     onAnalysisCompleted: (bucketIds: Set<String>?, progress: AnalysisProgress) -> Unit = { _, _ -> }
 ) {
     val context = LocalContext.current
@@ -181,11 +182,13 @@ fun ScopeSelectorScreen(
         },
         bottomBar = {
             if (hasPermission && uiState.folders.isNotEmpty()) {
+                val currentBuckets = if (uiState.selectAllGallery) null else uiState.selectedBucketIds
                 ScopeBottomBar(
                     selectedPhotosCount = uiState.selectedPhotosCount,
                     selectedSizeBytes = uiState.selectedSizeBytes,
                     isAnalyzing = analysisProgress.isRunning,
                     canStartAnalysis = uiState.canStartAnalysis(analysisProgress.isRunning),
+                    onOpenGalleryClick = { onOpenGallery(currentBuckets) },
                     onAnalyzeClick = { viewModel.analyzeSelection() }
                 )
             }
@@ -340,6 +343,7 @@ private fun AnalysisProgressDialog(
 
                     AnalysisStatus.COMPLETED -> {
                         Text(text = "Total analizadas en el alcance: ${progress.totalInScope}")
+                        Text(text = "Memes detectados: ${progress.memesCount}")
                         Text(text = "Grupos de similares: ${progress.similarGroupsFound} (${progress.similarPhotosCount} fotos)")
                         Text(text = "Fotos sin personas: ${progress.withoutPeopleCount}")
                         Text(text = "Fotos borrosas: ${progress.blurryCount}")
@@ -767,6 +771,7 @@ private fun ScopeBottomBar(
     selectedSizeBytes: Long,
     isAnalyzing: Boolean,
     canStartAnalysis: Boolean,
+    onOpenGalleryClick: () -> Unit,
     onAnalyzeClick: () -> Unit
 ) {
     Surface(
@@ -779,14 +784,17 @@ private fun ScopeBottomBar(
                 .navigationBarsPadding()
         ) {
             HorizontalDivider()
-            Row(
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 12.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
+                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Column(modifier = Modifier.weight(1f)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
                     Text(
                         text = "$selectedPhotosCount fotos seleccionadas",
                         style = MaterialTheme.typography.labelLarge,
@@ -795,32 +803,49 @@ private fun ScopeBottomBar(
                     Text(
                         text = StorageFormatter.formatBytes(selectedSizeBytes),
                         style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        color = MaterialTheme.colorScheme.primary
                     )
                 }
 
-                Spacer(modifier = Modifier.width(12.dp))
-
-                Button(
-                    onClick = onAnalyzeClick,
-                    enabled = canStartAnalysis
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    if (isAnalyzing) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(18.dp),
-                            strokeWidth = 2.dp,
-                            color = MaterialTheme.colorScheme.onPrimary
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text(text = "Analizando…")
-                    } else {
+                    OutlinedButton(
+                        onClick = onAnalyzeClick,
+                        enabled = canStartAnalysis,
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        if (isAnalyzing) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(16.dp),
+                                strokeWidth = 2.dp
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(text = "Analizando…")
+                        } else {
+                            Icon(
+                                imageVector = Icons.Outlined.AutoAwesome,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(text = "Analizar")
+                        }
+                    }
+
+                    Button(
+                        onClick = onOpenGalleryClick,
+                        enabled = canStartAnalysis,
+                        modifier = Modifier.weight(1f)
+                    ) {
                         Icon(
-                            imageVector = Icons.Outlined.AutoAwesome,
+                            imageVector = Icons.Outlined.PhotoLibrary,
                             contentDescription = null,
-                            modifier = Modifier.size(18.dp)
+                            modifier = Modifier.size(16.dp)
                         )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text(text = "Analizar selección")
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(text = "Abrir galería")
                     }
                 }
             }

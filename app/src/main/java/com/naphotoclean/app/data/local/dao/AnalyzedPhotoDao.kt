@@ -42,6 +42,12 @@ interface AnalyzedPhotoDao {
     @Query("SELECT * FROM analyzed_photos WHERE isAnalyzed = 1 AND bucketId IN (:bucketIds)")
     suspend fun getAnalyzedByBuckets(bucketIds: List<String>): List<AnalyzedPhotoEntity>
 
+    @Query("SELECT * FROM analyzed_photos WHERE isAnalyzed = 1 AND memeAnalyzed = 0")
+    suspend fun getPendingMemeAnalysis(): List<AnalyzedPhotoEntity>
+
+    @Query("SELECT * FROM analyzed_photos WHERE isAnalyzed = 1 AND memeAnalyzed = 0 AND bucketId IN (:bucketIds)")
+    suspend fun getPendingMemeAnalysisByBuckets(bucketIds: List<String>): List<AnalyzedPhotoEntity>
+
     @Query("UPDATE analyzed_photos SET similarGroupId = :similarGroupId WHERE mediaStoreId = :mediaStoreId")
     suspend fun updateSimilarGroupId(mediaStoreId: Long, similarGroupId: String?)
 

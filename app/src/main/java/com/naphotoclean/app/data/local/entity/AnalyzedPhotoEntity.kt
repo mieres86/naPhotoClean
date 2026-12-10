@@ -6,7 +6,7 @@ import androidx.room.PrimaryKey
 
 /**
  * Local Room cache for gallery photos keyed by [mediaStoreId] and [dateModified].
- * Avoids re-analyzing unchanged photos across scans and tracks review/session state.
+ * Avoids re-analyzing unchanged photos across scans and tracks review, session, and meme state.
  */
 @Entity(
     tableName = "analyzed_photos",
@@ -14,7 +14,8 @@ import androidx.room.PrimaryKey
         Index(value = ["bucketId"]),
         Index(value = ["similarGroupId"]),
         Index(value = ["isAnalyzed"]),
-        Index(value = ["isReviewed"])
+        Index(value = ["isReviewed"]),
+        Index(value = ["isMeme"])
     ]
 )
 data class AnalyzedPhotoEntity(
@@ -38,5 +39,8 @@ data class AnalyzedPhotoEntity(
     val isAnalyzed: Boolean = false,
     val analyzedAt: Long? = null,
     val isReviewed: Boolean = false,
-    val analysisSessionId: Long = 0L
+    val analysisSessionId: Long = 0L,
+    val isMeme: Boolean = false,
+    val memeScore: Int = 0,
+    val memeAnalyzed: Boolean = false
 )

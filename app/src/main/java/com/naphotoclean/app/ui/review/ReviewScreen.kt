@@ -37,6 +37,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.AutoFixHigh
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Close
@@ -89,6 +90,7 @@ import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
 import com.naphotoclean.app.data.local.entity.AnalyzedPhotoEntity
+import com.naphotoclean.app.domain.analyzer.AnalysisProgress
 import com.naphotoclean.app.domain.analyzer.AnalyzerConfig
 import com.naphotoclean.app.util.StorageFormatter
 import kotlin.math.roundToInt
@@ -103,6 +105,7 @@ fun ReviewScreen(
 ) {
     val context = LocalContext.current
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val analysisProgress by viewModel.analysisProgress.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
 
     var showSettingsDialog by remember { mutableStateOf(false) }
@@ -139,12 +142,12 @@ fun ReviewScreen(
                 title = {
                     Column {
                         Text(
-                            text = "Resultados del análisis",
+                            text = if (uiState.hasAnyFilterActive) "Galería filtrada" else "Galería",
                             style = MaterialTheme.typography.titleLarge,
                             fontWeight = FontWeight.SemiBold
                         )
                         Text(
-                            text = "${uiState.allAnalyzedPhotos.size} fotos analizadas",
+                            text = "${uiState.visiblePhotos.size} fotos · ${StorageFormatter.formatBytes(uiState.visibleTotalSizeBytes)}",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -203,16 +206,28 @@ fun ReviewScreen(
                 .fillMaxSize()
                 .padding(innerPadding)
         ) {
-            if (uiState.isReapplyingSettings) {
+            if (uiState.isReapplyingSettings || uiState.isSyncingInitialGallery) {
                 LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
             }
 
-            CategoryChipsBar(
-                activeCategory = uiState.activeCategory,
+            // Discrete non-blocking analysis banner
+            if (analysisProgress.isRunning || uiState.pendingAnalysisCount > 0) {
+                BackgroundAnalysisBanner(
+                    progress = analysisProgress,
+                    pendingCount = uiState.pendingAnalysisCount,
+                    onStartAnalysis = viewModel::startBackgroundAnalysis,
+                    onCancelAnalysis = viewModel::cancelBackgroundAnalysis
+                )
+            }
+
+            // Combinable smart filters row
+            SmartFiltersBar(
+                activeFilters = uiState.activeFilters,
                 statsProvider = uiState::statsFor,
-                onSelectCategory = viewModel::selectCategory
+                onToggleFilter = viewModel::toggleFilter
             )
 
+            // Secondary row: AND/OR toggle, Clear filters, Session/Reviewed filters
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -221,6 +236,26 @@ fun ReviewScreen(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
+                if (uiState.activeFilters.size >= 2) {
+                    FilterChip(
+                        selected = true,
+                        onClick = viewModel::toggleCombineMode,
+                        label = { Text(text = uiState.combineMode.label) }
+                    )
+                }
+                if (uiState.hasAnyFilterActive) {
+                    AssistChip(
+                        onClick = viewModel::clearAllFilters,
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Outlined.Close,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        },
+                        label = { Text(text = "Quitar filtros") }
+                    )
+                }
                 if (uiState.latestSessionId > 0L) {
                     FilterChip(
                         selected = uiState.onlyNewInLastScan,
@@ -240,45 +275,39 @@ fun ReviewScreen(
             }
 
             QuickSelectionBar(
-                activeCategory = uiState.activeCategory,
-                hasSimilarGroups = uiState.similarGroups.isNotEmpty(),
-                hasVisiblePhotos = uiState.visiblePhotoIdsForActiveCategory().isNotEmpty(),
+                isSimilarGroupedMode = uiState.isSimilarGroupedMode,
+                hasSimilarGroups = uiState.visibleSimilarGroups.isNotEmpty(),
+                hasVisiblePhotos = uiState.visiblePhotoIds().isNotEmpty(),
                 onPreselectDuplicates = viewModel::preselectDuplicates,
-                onSelectAll = viewModel::selectAllInActiveCategory,
-                onDeselectAll = viewModel::deselectAllInActiveCategory,
-                onInvert = viewModel::invertSelectionInActiveCategory
+                onSelectAll = viewModel::selectAllVisible,
+                onDeselectAll = viewModel::deselectAllVisible,
+                onInvert = viewModel::invertSelectionVisible
             )
 
             HorizontalDivider()
 
-            when (uiState.activeCategory) {
-                ReviewCategory.SIMILAR -> SimilarGroupsContent(
-                    groups = uiState.similarGroups,
+            if (uiState.isSimilarGroupedMode) {
+                SimilarGroupsContent(
+                    groups = uiState.visibleSimilarGroups,
                     selectedIds = uiState.selectedIds,
+                    showMemeBadge = SmartFilter.MEMES in uiState.activeFilters,
                     onToggleSelect = viewModel::togglePhotoSelection,
                     onPreviewPhoto = viewModel::openPreview
                 )
-
-                ReviewCategory.NO_PEOPLE -> CategoryPhotoGrid(
-                    photos = uiState.withoutPeoplePhotos,
+            } else {
+                CategoryPhotoGrid(
+                    photos = uiState.visiblePhotos,
                     selectedIds = uiState.selectedIds,
-                    emptyText = "No se detectaron fotos sin personas en este alcance.",
-                    onToggleSelect = viewModel::togglePhotoSelection,
-                    onPreviewPhoto = viewModel::openPreview
-                )
-
-                ReviewCategory.SCREENSHOTS -> CategoryPhotoGrid(
-                    photos = uiState.screenshotPhotos,
-                    selectedIds = uiState.selectedIds,
-                    emptyText = "No se encontraron capturas de pantalla.",
-                    onToggleSelect = viewModel::togglePhotoSelection,
-                    onPreviewPhoto = viewModel::openPreview
-                )
-
-                ReviewCategory.BLURRY -> CategoryPhotoGrid(
-                    photos = uiState.blurryPhotos,
-                    selectedIds = uiState.selectedIds,
-                    emptyText = "No se detectaron fotos borrosas con el umbral actual.",
+                    showMemeBadge = SmartFilter.MEMES in uiState.activeFilters,
+                    emptyText = if (uiState.hasAnyFilterActive) {
+                        if (analysisProgress.isRunning) {
+                            "Analizando fotos en segundo plano… los resultados aparecerán aquí automáticamente."
+                        } else {
+                            "No hay fotos que cumplan los filtros activos."
+                        }
+                    } else {
+                        "No hay fotos en las carpetas seleccionadas."
+                    },
                     onToggleSelect = viewModel::togglePhotoSelection,
                     onPreviewPhoto = viewModel::openPreview
                 )
@@ -339,10 +368,87 @@ fun ReviewScreen(
 }
 
 @Composable
-private fun CategoryChipsBar(
-    activeCategory: ReviewCategory,
-    statsProvider: (ReviewCategory) -> CategoryStats,
-    onSelectCategory: (ReviewCategory) -> Unit
+private fun BackgroundAnalysisBanner(
+    progress: AnalysisProgress,
+    pendingCount: Int,
+    onStartAnalysis: () -> Unit,
+    onCancelAnalysis: () -> Unit
+) {
+    Surface(
+        color = MaterialTheme.colorScheme.secondaryContainer,
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                if (progress.isRunning) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = if (progress.totalToAnalyze > 0) {
+                                "Analizando ${progress.processedCount} / ${progress.totalToAnalyze} fotos…"
+                            } else {
+                                "Sincronizando y agrupando fotos…"
+                            },
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer
+                        )
+                        if (progress.currentFolderName.isNotBlank()) {
+                            Text(
+                                text = progress.currentFolderName,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.8f),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                    TextButton(onClick = onCancelAnalysis) {
+                        Text(text = "Cancelar")
+                    }
+                } else {
+                    Text(
+                        text = "$pendingCount fotos pendientes de análisis (IA / Memes)",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSecondaryContainer,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    TextButton(onClick = onStartAnalysis) {
+                        Icon(
+                            imageVector = Icons.Outlined.AutoAwesome,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text(text = "Analizar para filtros")
+                    }
+                }
+            }
+            if (progress.isRunning) {
+                if (progress.totalToAnalyze > 0) {
+                    LinearProgressIndicator(
+                        progress = { progress.progressFraction },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                } else {
+                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SmartFiltersBar(
+    activeFilters: Set<SmartFilter>,
+    statsProvider: (SmartFilter) -> FilterStats,
+    onToggleFilter: (SmartFilter) -> Unit
 ) {
     Row(
         modifier = Modifier
@@ -351,14 +457,26 @@ private fun CategoryChipsBar(
             .padding(horizontal = 16.dp, vertical = 8.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        ReviewCategory.entries.forEach { category ->
-            val stats = statsProvider(category)
+        SmartFilter.entries.forEach { filter ->
+            val stats = statsProvider(filter)
+            val isSelected = filter in activeFilters
             FilterChip(
-                selected = category == activeCategory,
-                onClick = { onSelectCategory(category) },
+                selected = isSelected,
+                onClick = { onToggleFilter(filter) },
+                leadingIcon = if (isSelected) {
+                    {
+                        Icon(
+                            imageVector = Icons.Outlined.Check,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+                } else {
+                    null
+                },
                 label = {
                     Text(
-                        text = "${category.label} (${stats.count} · ${StorageFormatter.formatBytes(stats.totalSizeBytes)})",
+                        text = "${filter.label} (${stats.count})",
                         maxLines = 1
                     )
                 }
@@ -369,7 +487,7 @@ private fun CategoryChipsBar(
 
 @Composable
 private fun QuickSelectionBar(
-    activeCategory: ReviewCategory,
+    isSimilarGroupedMode: Boolean,
     hasSimilarGroups: Boolean,
     hasVisiblePhotos: Boolean,
     onPreselectDuplicates: () -> Unit,
@@ -381,11 +499,11 @@ private fun QuickSelectionBar(
         modifier = Modifier
             .fillMaxWidth()
             .horizontalScroll(rememberScrollState())
-            .padding(horizontal = 16.dp, vertical = 6.dp),
+            .padding(horizontal = 16.dp, vertical = 4.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        if (activeCategory == ReviewCategory.SIMILAR && hasSimilarGroups) {
+        if (isSimilarGroupedMode && hasSimilarGroups) {
             AssistChip(
                 onClick = onPreselectDuplicates,
                 leadingIcon = {
@@ -415,11 +533,12 @@ private fun QuickSelectionBar(
 private fun SimilarGroupsContent(
     groups: List<SimilarGroupUi>,
     selectedIds: Set<Long>,
+    showMemeBadge: Boolean,
     onToggleSelect: (Long) -> Unit,
     onPreviewPhoto: (AnalyzedPhotoEntity) -> Unit
 ) {
     if (groups.isEmpty()) {
-        EmptyCategoryPlaceholder("No se detectaron grupos de fotos similares con el umbral actual.")
+        EmptyCategoryPlaceholder("No se detectaron grupos de fotos similares con los filtros activos.")
         return
     }
 
@@ -436,6 +555,7 @@ private fun SimilarGroupsContent(
                 groupNumber = index + 1,
                 group = group,
                 selectedIds = selectedIds,
+                showMemeBadge = showMemeBadge,
                 onToggleSelect = onToggleSelect,
                 onPreviewPhoto = onPreviewPhoto
             )
@@ -448,6 +568,7 @@ private fun SimilarGroupCard(
     groupNumber: Int,
     group: SimilarGroupUi,
     selectedIds: Set<Long>,
+    showMemeBadge: Boolean,
     onToggleSelect: (Long) -> Unit,
     onPreviewPhoto: (AnalyzedPhotoEntity) -> Unit
 ) {
@@ -489,6 +610,7 @@ private fun SimilarGroupCard(
                         photo = photo,
                         isSelected = isSelected,
                         isBestPhoto = isBest,
+                        showMemeBadge = showMemeBadge && photo.isMeme,
                         modifier = Modifier.size(136.dp),
                         onToggleSelect = { onToggleSelect(photo.mediaStoreId) },
                         onPreview = { onPreviewPhoto(photo) }
@@ -503,6 +625,7 @@ private fun SimilarGroupCard(
 private fun CategoryPhotoGrid(
     photos: List<AnalyzedPhotoEntity>,
     selectedIds: Set<Long>,
+    showMemeBadge: Boolean,
     emptyText: String,
     onToggleSelect: (Long) -> Unit,
     onPreviewPhoto: (AnalyzedPhotoEntity) -> Unit
@@ -527,6 +650,7 @@ private fun CategoryPhotoGrid(
                 photo = photo,
                 isSelected = photo.mediaStoreId in selectedIds,
                 isBestPhoto = false,
+                showMemeBadge = showMemeBadge && photo.isMeme,
                 modifier = Modifier
                     .fillMaxWidth()
                     .aspectRatio(1f),
@@ -542,6 +666,7 @@ private fun PhotoThumbnailTile(
     photo: AnalyzedPhotoEntity,
     isSelected: Boolean,
     isBestPhoto: Boolean,
+    showMemeBadge: Boolean,
     modifier: Modifier = Modifier,
     onToggleSelect: () -> Unit,
     onPreview: () -> Unit
@@ -601,6 +726,22 @@ private fun PhotoThumbnailTile(
                             fontWeight = FontWeight.SemiBold
                         )
                     }
+                }
+            } else if (showMemeBadge) {
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = MaterialTheme.colorScheme.tertiary,
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .padding(6.dp)
+                ) {
+                    Text(
+                        text = "Meme ${photo.memeScore}%",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onTertiary,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                    )
                 }
             }
 
@@ -786,9 +927,10 @@ private fun PhotoPreviewDialog(
                                     style = MaterialTheme.typography.bodySmall,
                                     color = Color.LightGray
                                 )
-                                photo.sharpnessScore?.let { score ->
+                                if (photo.isAnalyzed) {
+                                    val memeTag = if (photo.isMeme) " · Meme (${photo.memeScore}%)" else ""
                                     Text(
-                                        text = "Nitidez: ${score.roundToInt()} · Personas: ${if (photo.hasPerson == true) "Sí (${photo.faceCount})" else "No"}",
+                                        text = "Nitidez: ${photo.sharpnessScore?.roundToInt() ?: 0} · Personas: ${if (photo.hasPerson == true) "Sí (${photo.faceCount})" else "No"}$memeTag",
                                         style = MaterialTheme.typography.labelSmall,
                                         color = Color.LightGray
                                     )
@@ -845,14 +987,17 @@ private fun AnalyzerSettingsDialog(
     var blurSlider by remember(currentConfig) {
         mutableFloatStateOf(currentConfig.blurryLaplacianThreshold.toFloat())
     }
+    var memeSlider by remember(currentConfig) {
+        mutableFloatStateOf(currentConfig.memeScoreThreshold.toFloat())
+    }
 
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(text = "Ajustes del motor") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(
-                    text = "Umbral de similitud (distancia Hamming): ≤ ${hammingSlider.roundToInt()}",
+                    text = "Similitud (distancia Hamming): ≤ ${hammingSlider.roundToInt()}",
                     style = MaterialTheme.typography.bodyMedium,
                     fontWeight = FontWeight.Medium
                 )
@@ -862,16 +1007,11 @@ private fun AnalyzerSettingsDialog(
                     valueRange = 2f..20f,
                     steps = 17
                 )
-                Text(
-                    text = "Menor = más estricto (solo casi idénticas). Mayor = agrupa más variaciones.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
 
                 HorizontalDivider()
 
                 Text(
-                    text = "Umbral de fotos borrosas (Laplaciano): < ${blurSlider.roundToInt()}",
+                    text = "Fotos borrosas (Laplaciano): < ${blurSlider.roundToInt()}",
                     style = MaterialTheme.typography.bodyMedium,
                     fontWeight = FontWeight.Medium
                 )
@@ -881,8 +1021,22 @@ private fun AnalyzerSettingsDialog(
                     valueRange = 20f..200f,
                     steps = 17
                 )
+
+                HorizontalDivider()
+
                 Text(
-                    text = "Se reaplica al instante sobre la caché de Room sin re-escanear imágenes.",
+                    text = "Sensibilidad detector de memes: ≥ ${memeSlider.roundToInt()} pts",
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.Medium
+                )
+                Slider(
+                    value = memeSlider,
+                    onValueChange = { memeSlider = it },
+                    valueRange = 30f..90f,
+                    steps = 11
+                )
+                Text(
+                    text = "Menor umbral = detecta más memes. Mayor umbral = más estricto. Se reaplica al instante sobre Room.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.primary
                 )
@@ -894,7 +1048,8 @@ private fun AnalyzerSettingsDialog(
                     onApply(
                         currentConfig.copy(
                             maxHammingDistanceForSimilar = hammingSlider.roundToInt(),
-                            blurryLaplacianThreshold = blurSlider.roundToInt().toDouble()
+                            blurryLaplacianThreshold = blurSlider.roundToInt().toDouble(),
+                            memeScoreThreshold = memeSlider.roundToInt()
                         )
                     )
                 }

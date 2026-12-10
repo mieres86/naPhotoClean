@@ -42,6 +42,7 @@ class MainActivity : ComponentActivity() {
         val app = application as NaPhotoCleanApp
         ReviewViewModel.Factory(
             analyzedPhotoDao = app.database.analyzedPhotoDao(),
+            photoSyncRepository = app.photoSyncRepository,
             photoAnalysisEngine = app.photoAnalysisEngine,
             contentResolver = contentResolver
         )
@@ -84,6 +85,10 @@ class MainActivity : ComponentActivity() {
                             onOpenTrash = {
                                 previousDestination = AppDestination.SCOPE
                                 currentDestination = AppDestination.TRASH
+                            },
+                            onOpenGallery = { bucketIds ->
+                                reviewViewModel.bindScope(bucketIds)
+                                currentDestination = AppDestination.REVIEW
                             },
                             onAnalysisCompleted = { bucketIds, progress ->
                                 reviewViewModel.bindScope(bucketIds, progress.latestSessionId)

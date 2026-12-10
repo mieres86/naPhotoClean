@@ -7,6 +7,8 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.naphotoclean.app.data.local.dao.AnalyzedPhotoDao
 import com.naphotoclean.app.data.local.entity.AnalyzedPhotoEntity
+import com.naphotoclean.app.data.repository.PhotoSyncRepository
+import com.naphotoclean.app.domain.analyzer.AnalysisProgress
 import com.naphotoclean.app.domain.analyzer.AnalyzerConfig
 import com.naphotoclean.app.domain.analyzer.PhotoAnalysisEngine
 import com.naphotoclean.app.util.StorageFormatter
@@ -20,15 +22,17 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 data class ReviewUiState(
-    val activeCategory: ReviewCategory = ReviewCategory.SIMILAR,
-    val allAnalyzedPhotos: List<AnalyzedPhotoEntity> = emptyList(),
+    val allScopePhotos: List<AnalyzedPhotoEntity> = emptyList(),
+    val activeFilters: Set<SmartFilter> = emptySet(),
+    val combineMode: FilterCombineMode = FilterCombineMode.AND,
     val latestSessionId: Long = 0L,
     val onlyNewInLastScan: Boolean = false,
     val hideReviewed: Boolean = false,
-    val similarGroups: List<SimilarGroupUi> = emptyList(),
-    val withoutPeoplePhotos: List<AnalyzedPhotoEntity> = emptyList(),
-    val screenshotPhotos: List<AnalyzedPhotoEntity> = emptyList(),
-    val blurryPhotos: List<AnalyzedPhotoEntity> = emptyList(),
+    val visiblePhotos: List<AnalyzedPhotoEntity> = emptyList(),
+    val visibleSimilarGroups: List<SimilarGroupUi> = emptyList(),
+    val filterStats: Map<SmartFilter, FilterStats> = emptyMap(),
+    val pendingAnalysisCount: Int = 0,
+    val isSyncingInitialGallery: Boolean = false,
     val selectedIds: Set<Long> = emptySet(),
     val previewPhoto: AnalyzedPhotoEntity? = null,
     val isReapplyingSettings: Boolean = false,
@@ -36,8 +40,17 @@ data class ReviewUiState(
     val analyzerConfig: AnalyzerConfig = AnalyzerConfig(),
     val snackbarMessage: String? = null
 ) {
+    val isSimilarGroupedMode: Boolean
+        get() = SmartFilter.SIMILAR in activeFilters
+
+    val hasAnyFilterActive: Boolean
+        get() = activeFilters.isNotEmpty() || onlyNewInLastScan || hideReviewed
+
+    val visibleTotalSizeBytes: Long
+        get() = visiblePhotos.sumOf { it.sizeBytes }
+
     val selectedPhotos: List<AnalyzedPhotoEntity>
-        get() = allAnalyzedPhotos.filter { it.mediaStoreId in selectedIds }
+        get() = allScopePhotos.filter { it.mediaStoreId in selectedIds }
 
     val selectedCount: Int
         get() = selectedPhotos.size
@@ -45,35 +58,19 @@ data class ReviewUiState(
     val selectedSizeBytes: Long
         get() = selectedPhotos.sumOf { it.sizeBytes }
 
-    fun statsFor(category: ReviewCategory): CategoryStats = when (category) {
-        ReviewCategory.SIMILAR -> CategoryStats(
-            count = similarGroups.sumOf { it.photos.size },
-            totalSizeBytes = similarGroups.sumOf { it.totalSizeBytes }
-        )
-        ReviewCategory.NO_PEOPLE -> CategoryStats(
-            count = withoutPeoplePhotos.size,
-            totalSizeBytes = withoutPeoplePhotos.sumOf { it.sizeBytes }
-        )
-        ReviewCategory.SCREENSHOTS -> CategoryStats(
-            count = screenshotPhotos.size,
-            totalSizeBytes = screenshotPhotos.sumOf { it.sizeBytes }
-        )
-        ReviewCategory.BLURRY -> CategoryStats(
-            count = blurryPhotos.size,
-            totalSizeBytes = blurryPhotos.sumOf { it.sizeBytes }
-        )
-    }
+    fun statsFor(filter: SmartFilter): FilterStats =
+        filterStats[filter] ?: FilterStats(0, 0L)
 
-    fun visiblePhotoIdsForActiveCategory(): Set<Long> = when (activeCategory) {
-        ReviewCategory.SIMILAR -> similarGroups.flatMap { group -> group.photos.map { it.mediaStoreId } }.toSet()
-        ReviewCategory.NO_PEOPLE -> withoutPeoplePhotos.mapTo(mutableSetOf()) { it.mediaStoreId }
-        ReviewCategory.SCREENSHOTS -> screenshotPhotos.mapTo(mutableSetOf()) { it.mediaStoreId }
-        ReviewCategory.BLURRY -> blurryPhotos.mapTo(mutableSetOf()) { it.mediaStoreId }
+    fun visiblePhotoIds(): Set<Long> = if (isSimilarGroupedMode) {
+        visibleSimilarGroups.flatMap { group -> group.photos.map { it.mediaStoreId } }.toSet()
+    } else {
+        visiblePhotos.mapTo(mutableSetOf()) { it.mediaStoreId }
     }
 }
 
 class ReviewViewModel(
     private val analyzedPhotoDao: AnalyzedPhotoDao,
+    private val photoSyncRepository: PhotoSyncRepository,
     private val photoAnalysisEngine: PhotoAnalysisEngine,
     private val contentResolver: ContentResolver
 ) : ViewModel() {
@@ -83,11 +80,17 @@ class ReviewViewModel(
     )
     val uiState: StateFlow<ReviewUiState> = _uiState.asStateFlow()
 
+    val analysisProgress: StateFlow<AnalysisProgress> = photoAnalysisEngine.progress
+
     private var activeScopeBuckets: Set<String>? = null
-    private var latestRawAnalyzed: List<AnalyzedPhotoEntity> = emptyList()
+    private var latestRawPhotos: List<AnalyzedPhotoEntity> = emptyList()
     private var observeJob: Job? = null
     private var pendingTrashBatch: List<AnalyzedPhotoEntity> = emptyList()
 
+    /**
+     * Binds the gallery to [bucketIds] (null = entire gallery), immediately syncing
+     * MediaStore metadata so 100% of photos appear right away without waiting for AI analysis.
+     */
     fun bindScope(bucketIds: Set<String>?, sessionId: Long = 0L) {
         val normalized = bucketIds?.filter { it.isNotBlank() }?.toSet().orEmpty()
         activeScopeBuckets = if (normalized.isEmpty()) null else normalized
@@ -105,59 +108,137 @@ class ReviewViewModel(
             }
 
             flow.collect { rawPhotos ->
-                latestRawAnalyzed = rawPhotos.filter { it.isAnalyzed }
-                rebuildFilteredLists()
+                latestRawPhotos = rawPhotos
+                rebuildFilteredState()
             }
+        }
+
+        // Fast metadata sync into Room so unanalyzed photos show immediately in normal gallery mode
+        viewModelScope.launch {
+            _uiState.update { it.copy(isSyncingInitialGallery = true) }
+            runCatching {
+                photoSyncRepository.syncScope(activeScopeBuckets)
+            }
+            _uiState.update { it.copy(isSyncingInitialGallery = false) }
         }
     }
 
-    private fun rebuildFilteredLists() {
+    private fun rebuildFilteredState() {
         val current = _uiState.value
-        val filtered = latestRawAnalyzed.filter { entity ->
+        val baseForStats = latestRawPhotos.filter { photo ->
             val passNew = !current.onlyNewInLastScan ||
-                (current.latestSessionId > 0L && entity.analysisSessionId == current.latestSessionId)
-            val passReviewed = !current.hideReviewed || !entity.isReviewed
+                (current.latestSessionId > 0L && photo.analysisSessionId == current.latestSessionId)
+            val passReviewed = !current.hideReviewed || !photo.isReviewed
             passNew && passReviewed
         }
 
-        val similarGroups = ReviewSelectionHelper.buildSimilarGroups(filtered)
-        val withoutPeople = filtered
-            .filter { it.hasPerson == false }
-            .sortedWith(compareByDescending<AnalyzedPhotoEntity> { it.dateModified }.thenByDescending { it.mediaStoreId })
-        val screenshots = filtered
-            .filter { it.isScreenshot }
-            .sortedWith(compareByDescending<AnalyzedPhotoEntity> { it.dateModified }.thenByDescending { it.mediaStoreId })
-        val blurry = filtered
-            .filter { it.isBlurry }
-            .sortedWith(compareByDescending<AnalyzedPhotoEntity> { it.dateModified }.thenByDescending { it.mediaStoreId })
+        val stats = SmartFilter.entries.associateWith { filter ->
+            val matching = baseForStats.filter { PhotoFilterEngine.matchesFilter(it, filter) }
+            FilterStats(
+                count = matching.size,
+                totalSizeBytes = matching.sumOf { it.sizeBytes }
+            )
+        }
 
-        val validIds = filtered.mapTo(mutableSetOf()) { it.mediaStoreId }
+        val visible = PhotoFilterEngine.filterPhotos(
+            allPhotos = latestRawPhotos,
+            activeFilters = current.activeFilters,
+            combineMode = current.combineMode,
+            onlyNewInLastScan = current.onlyNewInLastScan,
+            latestSessionId = current.latestSessionId,
+            hideReviewed = current.hideReviewed
+        )
+
+        val groups = if (SmartFilter.SIMILAR in current.activeFilters) {
+            ReviewSelectionHelper.buildSimilarGroups(visible)
+        } else {
+            emptyList()
+        }
+
+        val pendingCount = latestRawPhotos.count { !it.isAnalyzed || !it.memeAnalyzed }
+        val allValidIds = latestRawPhotos.mapTo(mutableSetOf()) { it.mediaStoreId }
+
         _uiState.update { state ->
             state.copy(
-                allAnalyzedPhotos = latestRawAnalyzed,
-                similarGroups = similarGroups,
-                withoutPeoplePhotos = withoutPeople,
-                screenshotPhotos = screenshots,
-                blurryPhotos = blurry,
-                selectedIds = state.selectedIds.filterTo(mutableSetOf()) { it in validIds },
-                previewPhoto = state.previewPhoto?.takeIf { it.mediaStoreId in validIds }
+                allScopePhotos = latestRawPhotos,
+                visiblePhotos = visible,
+                visibleSimilarGroups = groups,
+                filterStats = stats,
+                pendingAnalysisCount = pendingCount,
+                selectedIds = state.selectedIds.filterTo(mutableSetOf()) { it in allValidIds },
+                previewPhoto = state.previewPhoto?.takeIf { it.mediaStoreId in allValidIds }
             )
         }
     }
 
+    fun toggleFilter(filter: SmartFilter) {
+        var turnedOn = false
+        _uiState.update { current ->
+            val next = current.activeFilters.toMutableSet()
+            if (next.add(filter)) {
+                turnedOn = true
+            } else {
+                next.remove(filter)
+            }
+            current.copy(activeFilters = next)
+        }
+        rebuildFilteredState()
+
+        // Auto-launch incremental background analysis when activating a smart filter if photos are pending
+        if (turnedOn && _uiState.value.pendingAnalysisCount > 0 && !analysisProgress.value.isRunning) {
+            startBackgroundAnalysis()
+        }
+    }
+
+    fun toggleCombineMode() {
+        _uiState.update { current ->
+            val next = if (current.combineMode == FilterCombineMode.AND) {
+                FilterCombineMode.OR
+            } else {
+                FilterCombineMode.AND
+            }
+            current.copy(combineMode = next)
+        }
+        rebuildFilteredState()
+    }
+
+    fun clearAllFilters() {
+        _uiState.update {
+            it.copy(
+                activeFilters = emptySet(),
+                onlyNewInLastScan = false,
+                hideReviewed = false
+            )
+        }
+        rebuildFilteredState()
+    }
+
+    fun startBackgroundAnalysis() {
+        if (analysisProgress.value.isRunning) return
+        photoAnalysisEngine.startAnalysis(activeScopeBuckets) { completed ->
+            if (completed.latestSessionId > 0L) {
+                _uiState.update { it.copy(latestSessionId = completed.latestSessionId) }
+            }
+        }
+    }
+
+    fun cancelBackgroundAnalysis() {
+        photoAnalysisEngine.cancel()
+    }
+
     fun toggleOnlyNewInLastScan() {
         _uiState.update { it.copy(onlyNewInLastScan = !it.onlyNewInLastScan) }
-        rebuildFilteredLists()
+        rebuildFilteredState()
     }
 
     fun toggleHideReviewed() {
         _uiState.update { it.copy(hideReviewed = !it.hideReviewed) }
-        rebuildFilteredLists()
+        rebuildFilteredState()
     }
 
     fun markVisibleUnselectedAsReviewed() {
         val state = _uiState.value
-        val toMark = (state.visiblePhotoIdsForActiveCategory() - state.selectedIds).toList()
+        val toMark = (state.visiblePhotoIds() - state.selectedIds).toList()
         if (toMark.isEmpty()) return
 
         viewModelScope.launch {
@@ -174,27 +255,6 @@ class ReviewViewModel(
         }
     }
 
-    fun markPhotoAsReviewed(mediaStoreId: Long, reviewed: Boolean = true) {
-        viewModelScope.launch {
-            withContext(Dispatchers.IO) {
-                analyzedPhotoDao.markAsReviewed(listOf(mediaStoreId), reviewed)
-            }
-            _uiState.update {
-                it.copy(
-                    snackbarMessage = if (reviewed) {
-                        "Foto marcada como conservada"
-                    } else {
-                        "Foto marcada como pendiente de revisar"
-                    }
-                )
-            }
-        }
-    }
-
-    fun selectCategory(category: ReviewCategory) {
-        _uiState.update { it.copy(activeCategory = category) }
-    }
-
     fun togglePhotoSelection(mediaStoreId: Long) {
         _uiState.update { current ->
             val next = current.selectedIds.toMutableSet()
@@ -207,30 +267,30 @@ class ReviewViewModel(
 
     fun preselectDuplicates() {
         _uiState.update { current ->
-            val duplicates = ReviewSelectionHelper.duplicateIdsExcludingBest(current.similarGroups)
-            val allSimilarIds = current.similarGroups.flatMap { g -> g.photos.map { it.mediaStoreId } }.toSet()
-            val preservedOtherCategories = current.selectedIds - allSimilarIds
-            current.copy(selectedIds = preservedOtherCategories + duplicates)
+            val duplicates = ReviewSelectionHelper.duplicateIdsExcludingBest(current.visibleSimilarGroups)
+            val allSimilarIds = current.visibleSimilarGroups.flatMap { g -> g.photos.map { it.mediaStoreId } }.toSet()
+            val preservedOthers = current.selectedIds - allSimilarIds
+            current.copy(selectedIds = preservedOthers + duplicates)
         }
     }
 
-    fun selectAllInActiveCategory() {
+    fun selectAllVisible() {
         _uiState.update { current ->
-            val visible = current.visiblePhotoIdsForActiveCategory()
+            val visible = current.visiblePhotoIds()
             current.copy(selectedIds = current.selectedIds + visible)
         }
     }
 
-    fun deselectAllInActiveCategory() {
+    fun deselectAllVisible() {
         _uiState.update { current ->
-            val visible = current.visiblePhotoIdsForActiveCategory()
+            val visible = current.visiblePhotoIds()
             current.copy(selectedIds = current.selectedIds - visible)
         }
     }
 
-    fun invertSelectionInActiveCategory() {
+    fun invertSelectionVisible() {
         _uiState.update { current ->
-            val visible = current.visiblePhotoIdsForActiveCategory()
+            val visible = current.visiblePhotoIds()
             current.copy(
                 selectedIds = ReviewSelectionHelper.invertSelection(current.selectedIds, visible)
             )
@@ -352,12 +412,18 @@ class ReviewViewModel(
 
     class Factory(
         private val analyzedPhotoDao: AnalyzedPhotoDao,
+        private val photoSyncRepository: PhotoSyncRepository,
         private val photoAnalysisEngine: PhotoAnalysisEngine,
         private val contentResolver: ContentResolver
     ) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
         override fun <T : ViewModel> create(modelClass: Class<T>): T {
-            return ReviewViewModel(analyzedPhotoDao, photoAnalysisEngine, contentResolver) as T
+            return ReviewViewModel(
+                analyzedPhotoDao = analyzedPhotoDao,
+                photoSyncRepository = photoSyncRepository,
+                photoAnalysisEngine = photoAnalysisEngine,
+                contentResolver = contentResolver
+            ) as T
         }
     }
 }
