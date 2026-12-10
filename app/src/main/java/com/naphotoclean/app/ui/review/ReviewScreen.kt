@@ -13,6 +13,8 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -35,43 +37,55 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.automirrored.outlined.Sort
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.AutoFixHigh
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.Compare
 import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.FilterList
 import androidx.compose.material.icons.outlined.ImageSearch
+import androidx.compose.material.icons.outlined.Lock
+import androidx.compose.material.icons.outlined.MoreVert
+import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.Star
-import androidx.compose.material.icons.outlined.Tune
+import androidx.compose.material.icons.outlined.Swipe
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.InputChip
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Slider
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -90,8 +104,8 @@ import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
 import com.naphotoclean.app.data.local.entity.AnalyzedPhotoEntity
+import com.naphotoclean.app.data.local.entity.MediaType
 import com.naphotoclean.app.domain.analyzer.AnalysisProgress
-import com.naphotoclean.app.domain.analyzer.AnalyzerConfig
 import com.naphotoclean.app.util.StorageFormatter
 import kotlin.math.roundToInt
 
@@ -101,6 +115,11 @@ fun ReviewScreen(
     viewModel: ReviewViewModel,
     onOpenSimilarSearch: (initialPhotoUri: String?) -> Unit = {},
     onOpenTrash: () -> Unit = {},
+    onOpenSwipeMode: () -> Unit = {},
+    onOpenProtectedList: () -> Unit = {},
+    onOpenSettings: () -> Unit = {},
+    onCompressSelected: (List<AnalyzedPhotoEntity>) -> Unit = {},
+    onBytesFreed: (Long, Int) -> Unit = { _, _ -> },
     onNavigateBack: () -> Unit
 ) {
     val context = LocalContext.current
@@ -108,14 +127,16 @@ fun ReviewScreen(
     val analysisProgress by viewModel.analysisProgress.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
 
-    var showSettingsDialog by remember { mutableStateOf(false) }
+    var showFilterSheet by remember { mutableStateOf(false) }
+    var showSortMenu by remember { mutableStateOf(false) }
+    var showOverflowMenu by remember { mutableStateOf(false) }
     var showLegacyDeleteConfirm by remember { mutableStateOf(false) }
 
     val trashLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartIntentSenderForResult()
     ) { result ->
         if (result.resultCode == Activity.RESULT_OK) {
-            viewModel.onTrashRequestConfirmed()
+            viewModel.onTrashRequestConfirmed(onBytesFreed)
         } else {
             viewModel.onTrashRequestCancelled()
         }
@@ -143,34 +164,164 @@ fun ReviewScreen(
                     Column {
                         Text(
                             text = if (uiState.hasAnyFilterActive) "Galería filtrada" else "Galería",
-                            style = MaterialTheme.typography.titleLarge,
-                            fontWeight = FontWeight.SemiBold
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                         Text(
-                            text = "${uiState.visiblePhotos.size} fotos · ${StorageFormatter.formatBytes(uiState.visibleTotalSizeBytes)}",
+                            text = "${uiState.visiblePhotos.size} · ${StorageFormatter.formatBytes(uiState.visibleTotalSizeBytes)}",
                             style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1
                         )
                     }
                 },
                 actions = {
-                    IconButton(onClick = { onOpenSimilarSearch(null) }) {
+                    // Filters button with numeric badge
+                    IconButton(onClick = { showFilterSheet = true }) {
+                        BadgedBox(
+                            badge = {
+                                if (uiState.query.activeFilterCount > 0) {
+                                    Badge { Text(text = "${uiState.query.activeFilterCount}") }
+                                }
+                            }
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.FilterList,
+                                contentDescription = "Filtros"
+                            )
+                        }
+                    }
+
+                    // Sort dropdown
+                    Box {
+                        IconButton(onClick = { showSortMenu = true }) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Outlined.Sort,
+                                contentDescription = "Ordenar"
+                            )
+                        }
+                        DropdownMenu(
+                            expanded = showSortMenu,
+                            onDismissRequest = { showSortMenu = false }
+                        ) {
+                            SortOrder.entries.forEach { order ->
+                                DropdownMenuItem(
+                                    text = { Text(text = order.label) },
+                                    trailingIcon = if (uiState.query.sortOrder == order) {
+                                        {
+                                            Icon(
+                                                imageVector = Icons.Outlined.Check,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                        }
+                                    } else {
+                                        null
+                                    },
+                                    onClick = {
+                                        showSortMenu = false
+                                        viewModel.setSortOrder(order)
+                                    }
+                                )
+                            }
+                        }
+                    }
+
+                    // Swipe Mode button
+                    IconButton(
+                        onClick = onOpenSwipeMode,
+                        enabled = uiState.visiblePhotos.isNotEmpty()
+                    ) {
                         Icon(
-                            imageVector = Icons.Outlined.ImageSearch,
-                            contentDescription = "Buscar fotos similares"
+                            imageVector = Icons.Outlined.Swipe,
+                            contentDescription = "Modo Swipe"
                         )
                     }
-                    IconButton(onClick = onOpenTrash) {
-                        Icon(
-                            imageVector = Icons.Outlined.DeleteOutline,
-                            contentDescription = "Papelera"
-                        )
-                    }
-                    IconButton(onClick = { showSettingsDialog = true }) {
-                        Icon(
-                            imageVector = Icons.Outlined.Tune,
-                            contentDescription = "Ajustes del motor"
-                        )
+
+                    // Overflow menu ⋮
+                    Box {
+                        IconButton(onClick = { showOverflowMenu = true }) {
+                            Icon(
+                                imageVector = Icons.Outlined.MoreVert,
+                                contentDescription = "Más opciones"
+                            )
+                        }
+                        DropdownMenu(
+                            expanded = showOverflowMenu,
+                            onDismissRequest = { showOverflowMenu = false }
+                        ) {
+                            DropdownMenuItem(
+                                text = { Text("Seleccionar todo") },
+                                onClick = {
+                                    showOverflowMenu = false
+                                    viewModel.selectAllVisible()
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Deseleccionar") },
+                                onClick = {
+                                    showOverflowMenu = false
+                                    viewModel.deselectAllVisible()
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Invertir selección") },
+                                onClick = {
+                                    showOverflowMenu = false
+                                    viewModel.invertSelectionVisible()
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Guardar visibles (revisadas)") },
+                                onClick = {
+                                    showOverflowMenu = false
+                                    viewModel.markVisibleUnselectedAsReviewed()
+                                }
+                            )
+                            if (uiState.selectedPhotos.any { it.mediaType == MediaType.PHOTO }) {
+                                HorizontalDivider()
+                                DropdownMenuItem(
+                                    text = { Text("Comprimir selección") },
+                                    onClick = {
+                                        showOverflowMenu = false
+                                        onCompressSelected(
+                                            uiState.selectedPhotos.filter { it.mediaType == MediaType.PHOTO }
+                                        )
+                                    }
+                                )
+                            }
+                            HorizontalDivider()
+                            DropdownMenuItem(
+                                text = { Text("Buscar similares a una foto") },
+                                onClick = {
+                                    showOverflowMenu = false
+                                    onOpenSimilarSearch(null)
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Ver protegidas (lista blanca)") },
+                                onClick = {
+                                    showOverflowMenu = false
+                                    onOpenProtectedList()
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Papelera") },
+                                onClick = {
+                                    showOverflowMenu = false
+                                    onOpenTrash()
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Ajustes") },
+                                onClick = {
+                                    showOverflowMenu = false
+                                    onOpenSettings()
+                                }
+                            )
+                        }
                     }
                 }
             )
@@ -220,69 +371,42 @@ fun ReviewScreen(
                 )
             }
 
-            // Combinable smart filters row
-            SmartFiltersBar(
-                activeFilters = uiState.activeFilters,
-                statsProvider = uiState::statsFor,
-                onToggleFilter = viewModel::toggleFilter
-            )
-
-            // Secondary row: AND/OR toggle, Clear filters, Session/Reviewed filters
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState())
-                    .padding(horizontal = 16.dp, vertical = 2.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                if (uiState.activeFilters.size >= 2) {
-                    FilterChip(
-                        selected = true,
-                        onClick = viewModel::toggleCombineMode,
-                        label = { Text(text = uiState.combineMode.label) }
-                    )
-                }
-                if (uiState.hasAnyFilterActive) {
-                    AssistChip(
-                        onClick = viewModel::clearAllFilters,
-                        leadingIcon = {
-                            Icon(
-                                imageVector = Icons.Outlined.Close,
-                                contentDescription = null,
-                                modifier = Modifier.size(16.dp)
-                            )
-                        },
-                        label = { Text(text = "Quitar filtros") }
-                    )
-                }
-                if (uiState.latestSessionId > 0L) {
-                    FilterChip(
-                        selected = uiState.onlyNewInLastScan,
-                        onClick = viewModel::toggleOnlyNewInLastScan,
-                        label = { Text(text = "Solo no analizadas antes") }
-                    )
-                }
-                FilterChip(
-                    selected = uiState.hideReviewed,
-                    onClick = viewModel::toggleHideReviewed,
-                    label = { Text(text = "Ocultar revisadas") }
-                )
-                AssistChip(
-                    onClick = viewModel::markVisibleUnselectedAsReviewed,
-                    label = { Text(text = "Guardar visibles") }
+            // Active-only filter chips bar (clean, zero clutter)
+            if (uiState.hasAnyFilterActive) {
+                ActiveFiltersBar(
+                    query = uiState.query,
+                    onRemoveMediaType = viewModel::removeMediaTypeFilter,
+                    onRemoveSmartFilter = viewModel::removeSmartFilter,
+                    onClearMinSize = viewModel::clearMinSizeFilter,
+                    onClearMinAge = viewModel::clearMinAgeFilter,
+                    onClearOnlyNew = viewModel::clearOnlyNewFilter,
+                    onClearHideReviewed = viewModel::clearHideReviewedFilter,
+                    onClearAll = viewModel::clearAllFilters
                 )
             }
 
-            QuickSelectionBar(
-                isSimilarGroupedMode = uiState.isSimilarGroupedMode,
-                hasSimilarGroups = uiState.visibleSimilarGroups.isNotEmpty(),
-                hasVisiblePhotos = uiState.visiblePhotoIds().isNotEmpty(),
-                onPreselectDuplicates = viewModel::preselectDuplicates,
-                onSelectAll = viewModel::selectAllVisible,
-                onDeselectAll = viewModel::deselectAllVisible,
-                onInvert = viewModel::invertSelectionVisible
-            )
+            // Preselect duplicates button when Similar filter is active
+            if (uiState.isSimilarGroupedMode && uiState.visibleSimilarGroups.isNotEmpty()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    AssistChip(
+                        onClick = viewModel::preselectDuplicates,
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Outlined.AutoFixHigh,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        },
+                        label = { Text(text = "Preseleccionar duplicados") }
+                    )
+                }
+            }
 
             HorizontalDivider()
 
@@ -290,23 +414,25 @@ fun ReviewScreen(
                 SimilarGroupsContent(
                     groups = uiState.visibleSimilarGroups,
                     selectedIds = uiState.selectedIds,
-                    showMemeBadge = SmartFilter.MEMES in uiState.activeFilters,
+                    showMemeBadge = SmartFilter.MEMES in uiState.query.smartFilters,
                     onToggleSelect = viewModel::togglePhotoSelection,
-                    onPreviewPhoto = viewModel::openPreview
+                    onPreviewPhoto = viewModel::openPreview,
+                    onCompareTwo = viewModel::openComparePair,
+                    onProtectPhoto = { viewModel.setProtected(it.mediaStoreId, true) }
                 )
             } else {
                 CategoryPhotoGrid(
                     photos = uiState.visiblePhotos,
                     selectedIds = uiState.selectedIds,
-                    showMemeBadge = SmartFilter.MEMES in uiState.activeFilters,
+                    showMemeBadge = SmartFilter.MEMES in uiState.query.smartFilters,
                     emptyText = if (uiState.hasAnyFilterActive) {
                         if (analysisProgress.isRunning) {
-                            "Analizando fotos en segundo plano… los resultados aparecerán aquí automáticamente."
+                            "Analizando en segundo plano… los resultados aparecerán aquí automáticamente."
                         } else {
-                            "No hay fotos que cumplan los filtros activos."
+                            "No hay elementos que cumplan los filtros activos."
                         }
                     } else {
-                        "No hay fotos en las carpetas seleccionadas."
+                        "No hay fotos ni vídeos en las carpetas seleccionadas."
                     },
                     onToggleSelect = viewModel::togglePhotoSelection,
                     onPreviewPhoto = viewModel::openPreview
@@ -315,11 +441,28 @@ fun ReviewScreen(
         }
     }
 
+    if (showFilterSheet) {
+        FiltersBottomSheet(
+            initialQuery = uiState.query,
+            hasLatestSession = uiState.latestSessionId > 0L,
+            statsProvider = uiState::statsFor,
+            onApply = { updatedQuery ->
+                showFilterSheet = false
+                viewModel.applyFilterQuery(updatedQuery)
+            },
+            onDismiss = { showFilterSheet = false }
+        )
+    }
+
     uiState.previewPhoto?.let { photo ->
         PhotoPreviewDialog(
             photo = photo,
             isSelected = photo.mediaStoreId in uiState.selectedIds,
             onToggleSelect = { viewModel.togglePhotoSelection(photo.mediaStoreId) },
+            onProtect = {
+                viewModel.setProtected(photo.mediaStoreId, true)
+                viewModel.closePreview()
+            },
             onSearchSimilar = {
                 viewModel.closePreview()
                 onOpenSimilarSearch(photo.contentUri)
@@ -328,31 +471,20 @@ fun ReviewScreen(
         )
     }
 
-    if (showSettingsDialog) {
-        AnalyzerSettingsDialog(
-            currentConfig = uiState.analyzerConfig,
-            onApply = { updatedConfig ->
-                showSettingsDialog = false
-                viewModel.applyAnalyzerSettings(updatedConfig)
-            },
-            onDismiss = { showSettingsDialog = false }
-        )
-    }
-
     if (showLegacyDeleteConfirm) {
         AlertDialog(
             onDismissRequest = { showLegacyDeleteConfirm = false },
-            title = { Text(text = "Eliminar fotos seleccionadas") },
+            title = { Text(text = "Eliminar selección") },
             text = {
                 Text(
-                    text = "En Android 10 o inferior no existe papelera nativa por lotes. Se eliminarán ${uiState.selectedCount} fotos (${StorageFormatter.formatBytes(uiState.selectedSizeBytes)}). ¿Deseas continuar?"
+                    text = "Se eliminarán ${uiState.selectedCount} elementos (${StorageFormatter.formatBytes(uiState.selectedSizeBytes)}). ¿Deseas continuar?"
                 )
             },
             confirmButton = {
                 TextButton(
                     onClick = {
                         showLegacyDeleteConfirm = false
-                        viewModel.deleteSelectedLegacyFallback()
+                        viewModel.deleteSelectedLegacyFallback(onBytesFreed)
                     }
                 ) {
                     Text(text = "Eliminar", color = MaterialTheme.colorScheme.error)
@@ -364,6 +496,292 @@ fun ReviewScreen(
                 }
             }
         )
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@Composable
+private fun FiltersBottomSheet(
+    initialQuery: GalleryFilterQuery,
+    hasLatestSession: Boolean,
+    statsProvider: (SmartFilter) -> FilterStats,
+    onApply: (GalleryFilterQuery) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    var draft by remember(initialQuery) { mutableStateOf(initialQuery) }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .navigationBarsPadding()
+                .padding(horizontal = 20.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Filtros",
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.SemiBold
+                )
+                if (draft.hasAnyFilter) {
+                    TextButton(onClick = { draft = GalleryFilterQuery(sortOrder = draft.sortOrder) }) {
+                        Text(text = "Limpiar")
+                    }
+                }
+            }
+
+            // 1. Tipo
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = "1. Tipo",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.primary
+                )
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    MediaTypeFilter.entries.forEach { type ->
+                        val selected = type in draft.mediaTypes
+                        FilterChip(
+                            selected = selected,
+                            onClick = {
+                                val next = draft.mediaTypes.toMutableSet()
+                                if (!next.add(type)) next.remove(type)
+                                draft = draft.copy(mediaTypes = next)
+                            },
+                            label = { Text(type.label) }
+                        )
+                    }
+                }
+            }
+
+            // 2. Inteligencia
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = "2. Inteligencia",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.primary
+                )
+                val intelligenceFilters = listOf(
+                    SmartFilter.MEMES,
+                    SmartFilter.NO_PEOPLE,
+                    SmartFilter.SCREENSHOTS,
+                    SmartFilter.BLURRY,
+                    SmartFilter.SIMILAR,
+                    SmartFilter.DOCUMENTS,
+                    SmartFilter.DARK
+                )
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    intelligenceFilters.forEach { filter ->
+                        val selected = filter in draft.smartFilters
+                        val count = statsProvider(filter).count
+                        FilterChip(
+                            selected = selected,
+                            onClick = {
+                                val next = draft.smartFilters.toMutableSet()
+                                if (!next.add(filter)) next.remove(filter)
+                                draft = draft.copy(smartFilters = next)
+                            },
+                            label = { Text("${filter.label} ($count)") }
+                        )
+                    }
+                }
+            }
+
+            // 3. Tamaño, Vídeos y Fecha
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = "3. Tamaño y Fecha",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.primary
+                )
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    listOf(
+                        MinSizeFilter.OVER_5_MB,
+                        MinSizeFilter.OVER_20_MB,
+                        MinSizeFilter.OVER_50_MB
+                    ).forEach { sizeFilter ->
+                        FilterChip(
+                            selected = draft.minSize == sizeFilter,
+                            onClick = {
+                                draft = draft.copy(
+                                    minSize = if (draft.minSize == sizeFilter) MinSizeFilter.NONE else sizeFilter
+                                )
+                            },
+                            label = { Text(sizeFilter.label) }
+                        )
+                    }
+
+                    listOf(SmartFilter.SHORT_VIDEOS, SmartFilter.HEAVY_VIDEOS).forEach { vf ->
+                        val selected = vf in draft.smartFilters
+                        val count = statsProvider(vf).count
+                        FilterChip(
+                            selected = selected,
+                            onClick = {
+                                val next = draft.smartFilters.toMutableSet()
+                                if (!next.add(vf)) next.remove(vf)
+                                draft = draft.copy(smartFilters = next)
+                            },
+                            label = { Text("${vf.label} ($count)") }
+                        )
+                    }
+
+                    listOf(MinAgeFilter.OVER_6_MONTHS, MinAgeFilter.OVER_1_YEAR).forEach { age ->
+                        FilterChip(
+                            selected = draft.minAge == age,
+                            onClick = {
+                                draft = draft.copy(
+                                    minAge = if (draft.minAge == age) MinAgeFilter.NONE else age
+                                )
+                            },
+                            label = { Text(age.label) }
+                        )
+                    }
+
+                    if (hasLatestSession) {
+                        FilterChip(
+                            selected = draft.onlyNewInLastScan,
+                            onClick = { draft = draft.copy(onlyNewInLastScan = !draft.onlyNewInLastScan) },
+                            label = { Text("Solo no analizadas antes") }
+                        )
+                    }
+                    FilterChip(
+                        selected = draft.hideReviewed,
+                        onClick = { draft = draft.copy(hideReviewed = !draft.hideReviewed) },
+                        label = { Text("Ocultar revisadas") }
+                    )
+                }
+            }
+
+            // 4. Lógica
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = "4. Lógica de combinación",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.primary
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilterCombineMode.entries.forEach { mode ->
+                        FilterChip(
+                            selected = draft.combineMode == mode,
+                            onClick = { draft = draft.copy(combineMode = mode) },
+                            label = { Text(mode.label) }
+                        )
+                    }
+                }
+            }
+
+            Button(
+                onClick = { onApply(draft) },
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(text = "Aplicar filtros")
+            }
+
+            Spacer(modifier = Modifier.height(8.dp))
+        }
+    }
+}
+
+@Composable
+private fun ActiveFiltersBar(
+    query: GalleryFilterQuery,
+    onRemoveMediaType: (MediaTypeFilter) -> Unit,
+    onRemoveSmartFilter: (SmartFilter) -> Unit,
+    onClearMinSize: () -> Unit,
+    onClearMinAge: () -> Unit,
+    onClearOnlyNew: () -> Unit,
+    onClearHideReviewed: () -> Unit,
+    onClearAll: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState())
+            .padding(horizontal = 16.dp, vertical = 6.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        query.mediaTypes.forEach { type ->
+            InputChip(
+                selected = true,
+                onClick = { onRemoveMediaType(type) },
+                label = { Text(type.label) },
+                trailingIcon = {
+                    Icon(Icons.Outlined.Close, contentDescription = "Quitar", modifier = Modifier.size(16.dp))
+                }
+            )
+        }
+        query.smartFilters.forEach { filter ->
+            InputChip(
+                selected = true,
+                onClick = { onRemoveSmartFilter(filter) },
+                label = { Text(filter.label) },
+                trailingIcon = {
+                    Icon(Icons.Outlined.Close, contentDescription = "Quitar", modifier = Modifier.size(16.dp))
+                }
+            )
+        }
+        if (query.minSize != MinSizeFilter.NONE) {
+            InputChip(
+                selected = true,
+                onClick = onClearMinSize,
+                label = { Text(query.minSize.label) },
+                trailingIcon = {
+                    Icon(Icons.Outlined.Close, contentDescription = "Quitar", modifier = Modifier.size(16.dp))
+                }
+            )
+        }
+        if (query.minAge != MinAgeFilter.NONE) {
+            InputChip(
+                selected = true,
+                onClick = onClearMinAge,
+                label = { Text(query.minAge.label) },
+                trailingIcon = {
+                    Icon(Icons.Outlined.Close, contentDescription = "Quitar", modifier = Modifier.size(16.dp))
+                }
+            )
+        }
+        if (query.onlyNewInLastScan) {
+            InputChip(
+                selected = true,
+                onClick = onClearOnlyNew,
+                label = { Text("No analizadas antes") },
+                trailingIcon = {
+                    Icon(Icons.Outlined.Close, contentDescription = "Quitar", modifier = Modifier.size(16.dp))
+                }
+            )
+        }
+        if (query.hideReviewed) {
+            InputChip(
+                selected = true,
+                onClick = onClearHideReviewed,
+                label = { Text("Sin revisadas") },
+                trailingIcon = {
+                    Icon(Icons.Outlined.Close, contentDescription = "Quitar", modifier = Modifier.size(16.dp))
+                }
+            )
+        }
+        TextButton(onClick = onClearAll) {
+            Text(text = "Quitar todos")
+        }
     }
 }
 
@@ -382,43 +800,29 @@ private fun BackgroundAnalysisBanner(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                    .padding(horizontal = 16.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 if (progress.isRunning) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = if (progress.totalToAnalyze > 0) {
-                                "Analizando ${progress.processedCount} / ${progress.totalToAnalyze} fotos…"
-                            } else {
-                                "Sincronizando y agrupando fotos…"
-                            },
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = FontWeight.SemiBold,
-                            color = MaterialTheme.colorScheme.onSecondaryContainer
-                        )
-                        if (progress.currentFolderName.isNotBlank()) {
-                            Text(
-                                text = progress.currentFolderName,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.8f),
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                    }
-                    TextButton(onClick = onCancelAnalysis) {
-                        Text(text = "Cancelar")
-                    }
+                    Text(
+                        text = if (progress.totalToAnalyze > 0) {
+                            "Analizando ${progress.processedCount}/${progress.totalToAnalyze}…"
+                        } else {
+                            "Sincronizando y agrupando…"
+                        },
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSecondaryContainer,
+                        modifier = Modifier.weight(1f)
+                    )
+                    TextButton(onClick = onCancelAnalysis) { Text("Cancelar") }
                 } else {
                     Text(
-                        text = "$pendingCount fotos pendientes de análisis (IA / Memes)",
+                        text = "$pendingCount fotos pendientes de análisis IA",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSecondaryContainer,
                         modifier = Modifier.weight(1f)
                     )
-                    Spacer(modifier = Modifier.width(8.dp))
                     TextButton(onClick = onStartAnalysis) {
                         Icon(
                             imageVector = Icons.Outlined.AutoAwesome,
@@ -426,7 +830,7 @@ private fun BackgroundAnalysisBanner(
                             modifier = Modifier.size(16.dp)
                         )
                         Spacer(modifier = Modifier.width(4.dp))
-                        Text(text = "Analizar para filtros")
+                        Text("Analizar")
                     }
                 }
             }
@@ -445,97 +849,14 @@ private fun BackgroundAnalysisBanner(
 }
 
 @Composable
-private fun SmartFiltersBar(
-    activeFilters: Set<SmartFilter>,
-    statsProvider: (SmartFilter) -> FilterStats,
-    onToggleFilter: (SmartFilter) -> Unit
-) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .horizontalScroll(rememberScrollState())
-            .padding(horizontal = 16.dp, vertical = 8.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp)
-    ) {
-        SmartFilter.entries.forEach { filter ->
-            val stats = statsProvider(filter)
-            val isSelected = filter in activeFilters
-            FilterChip(
-                selected = isSelected,
-                onClick = { onToggleFilter(filter) },
-                leadingIcon = if (isSelected) {
-                    {
-                        Icon(
-                            imageVector = Icons.Outlined.Check,
-                            contentDescription = null,
-                            modifier = Modifier.size(16.dp)
-                        )
-                    }
-                } else {
-                    null
-                },
-                label = {
-                    Text(
-                        text = "${filter.label} (${stats.count})",
-                        maxLines = 1
-                    )
-                }
-            )
-        }
-    }
-}
-
-@Composable
-private fun QuickSelectionBar(
-    isSimilarGroupedMode: Boolean,
-    hasSimilarGroups: Boolean,
-    hasVisiblePhotos: Boolean,
-    onPreselectDuplicates: () -> Unit,
-    onSelectAll: () -> Unit,
-    onDeselectAll: () -> Unit,
-    onInvert: () -> Unit
-) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .horizontalScroll(rememberScrollState())
-            .padding(horizontal = 16.dp, vertical = 4.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        if (isSimilarGroupedMode && hasSimilarGroups) {
-            AssistChip(
-                onClick = onPreselectDuplicates,
-                leadingIcon = {
-                    Icon(
-                        imageVector = Icons.Outlined.AutoFixHigh,
-                        contentDescription = null,
-                        modifier = Modifier.size(18.dp)
-                    )
-                },
-                label = { Text(text = "Preseleccionar duplicados") }
-            )
-        }
-
-        TextButton(onClick = onSelectAll, enabled = hasVisiblePhotos) {
-            Text(text = "Seleccionar todo")
-        }
-        TextButton(onClick = onDeselectAll, enabled = hasVisiblePhotos) {
-            Text(text = "Deseleccionar")
-        }
-        TextButton(onClick = onInvert, enabled = hasVisiblePhotos) {
-            Text(text = "Invertir")
-        }
-    }
-}
-
-@Composable
 private fun SimilarGroupsContent(
     groups: List<SimilarGroupUi>,
     selectedIds: Set<Long>,
     showMemeBadge: Boolean,
     onToggleSelect: (Long) -> Unit,
-    onPreviewPhoto: (AnalyzedPhotoEntity) -> Unit
+    onPreviewPhoto: (AnalyzedPhotoEntity) -> Unit,
+    onCompareTwo: (AnalyzedPhotoEntity, AnalyzedPhotoEntity) -> Unit,
+    onProtectPhoto: (AnalyzedPhotoEntity) -> Unit
 ) {
     if (groups.isEmpty()) {
         EmptyCategoryPlaceholder("No se detectaron grupos de fotos similares con los filtros activos.")
@@ -557,7 +878,11 @@ private fun SimilarGroupsContent(
                 selectedIds = selectedIds,
                 showMemeBadge = showMemeBadge,
                 onToggleSelect = onToggleSelect,
-                onPreviewPhoto = onPreviewPhoto
+                onPreviewPhoto = onPreviewPhoto,
+                onCompareTwo = onCompareTwo,
+                onProtectBest = {
+                    group.photos.firstOrNull { it.mediaStoreId == group.bestPhotoId }?.let(onProtectPhoto)
+                }
             )
         }
     }
@@ -570,7 +895,9 @@ private fun SimilarGroupCard(
     selectedIds: Set<Long>,
     showMemeBadge: Boolean,
     onToggleSelect: (Long) -> Unit,
-    onPreviewPhoto: (AnalyzedPhotoEntity) -> Unit
+    onPreviewPhoto: (AnalyzedPhotoEntity) -> Unit,
+    onCompareTwo: (AnalyzedPhotoEntity, AnalyzedPhotoEntity) -> Unit,
+    onProtectBest: () -> Unit
 ) {
     Card(
         colors = CardDefaults.cardColors(
@@ -585,19 +912,41 @@ private fun SimilarGroupCard(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(
-                    text = "Grupo #$groupNumber · ${group.photos.size} fotos",
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.SemiBold
-                )
-                Text(
-                    text = StorageFormatter.formatBytes(group.totalSizeBytes),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
+                Column {
+                    Text(
+                        text = "Grupo #$groupNumber · ${group.photos.size} fotos",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Text(
+                        text = StorageFormatter.formatBytes(group.totalSizeBytes),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (group.photos.size >= 2) {
+                        TextButton(onClick = { onCompareTwo(group.photos[0], group.photos[1]) }) {
+                            Icon(
+                                imageVector = Icons.Outlined.Compare,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("Comparar")
+                        }
+                    }
+                    IconButton(onClick = onProtectBest) {
+                        Icon(
+                            imageVector = Icons.Outlined.Lock,
+                            contentDescription = "Proteger mejor foto",
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
             }
 
-            Spacer(modifier = Modifier.height(10.dp))
+            Spacer(modifier = Modifier.height(8.dp))
 
             LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 items(
@@ -727,6 +1076,31 @@ private fun PhotoThumbnailTile(
                         )
                     }
                 }
+            } else if (photo.mediaType == MediaType.VIDEO) {
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = Color.Black.copy(alpha = 0.68f),
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .padding(6.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.PlayArrow,
+                            contentDescription = null,
+                            tint = Color.White,
+                            modifier = Modifier.size(12.dp)
+                        )
+                        Text(
+                            text = ReviewSelectionHelper.formatDuration(photo.durationMs),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Color.White
+                        )
+                    }
+                }
             } else if (showMemeBadge) {
                 Surface(
                     shape = RoundedCornerShape(8.dp),
@@ -745,7 +1119,6 @@ private fun PhotoThumbnailTile(
                 }
             }
 
-            // Selection circle button on top-right
             Surface(
                 shape = CircleShape,
                 color = if (isSelected) MaterialTheme.colorScheme.error else Color.Black.copy(alpha = 0.45f),
@@ -768,7 +1141,6 @@ private fun PhotoThumbnailTile(
                 }
             }
 
-            // File size badge at bottom-left
             Surface(
                 shape = RoundedCornerShape(6.dp),
                 color = Color.Black.copy(alpha = 0.62f),
@@ -813,7 +1185,7 @@ private fun TrashBottomBar(
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "$selectedCount fotos seleccionadas",
+                        text = "$selectedCount seleccionados",
                         style = MaterialTheme.typography.labelLarge,
                         fontWeight = FontWeight.SemiBold
                     )
@@ -849,7 +1221,7 @@ private fun TrashBottomBar(
                             modifier = Modifier.size(18.dp)
                         )
                         Spacer(modifier = Modifier.width(8.dp))
-                        Text(text = "Mover a la papelera")
+                        Text(text = "Papelera")
                     }
                 }
             }
@@ -862,6 +1234,7 @@ private fun PhotoPreviewDialog(
     photo: AnalyzedPhotoEntity,
     isSelected: Boolean,
     onToggleSelect: () -> Unit,
+    onProtect: () -> Unit,
     onSearchSimilar: () -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -922,15 +1295,25 @@ private fun PhotoPreviewDialog(
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
+                                val extra = if (photo.mediaType == MediaType.VIDEO) {
+                                    "Vídeo · ${ReviewSelectionHelper.formatDuration(photo.durationMs)}"
+                                } else {
+                                    "${photo.width}×${photo.height}"
+                                }
                                 Text(
-                                    text = "${photo.bucketName} · ${StorageFormatter.formatBytes(photo.sizeBytes)} · ${photo.width}×${photo.height}",
+                                    text = "${photo.bucketName} · ${StorageFormatter.formatBytes(photo.sizeBytes)} · $extra",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = Color.LightGray
                                 )
-                                if (photo.isAnalyzed) {
-                                    val memeTag = if (photo.isMeme) " · Meme (${photo.memeScore}%)" else ""
+                                if (photo.isAnalyzed && photo.mediaType == MediaType.PHOTO) {
+                                    val tags = buildList {
+                                        add("Nitidez: ${photo.sharpnessScore?.roundToInt() ?: 0}")
+                                        if (photo.isMeme) add("Meme ${photo.memeScore}%")
+                                        if (photo.isDocument) add("Documento")
+                                        if (photo.isDark) add("Oscura")
+                                    }.joinToString(" · ")
                                     Text(
-                                        text = "Nitidez: ${photo.sharpnessScore?.roundToInt() ?: 0} · Personas: ${if (photo.hasPerson == true) "Sí (${photo.faceCount})" else "No"}$memeTag",
+                                        text = tags,
                                         style = MaterialTheme.typography.labelSmall,
                                         color = Color.LightGray
                                     )
@@ -955,114 +1338,44 @@ private fun PhotoPreviewDialog(
                             }
                         }
 
-                        OutlinedButton(
-                            onClick = onSearchSimilar,
-                            modifier = Modifier.fillMaxWidth()
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Icon(
-                                imageVector = Icons.Outlined.ImageSearch,
-                                contentDescription = null,
-                                tint = Color.White,
-                                modifier = Modifier.size(18.dp)
-                            )
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text(text = "Buscar similares a esta foto", color = Color.White)
+                            OutlinedButton(
+                                onClick = onProtect,
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Lock,
+                                    contentDescription = null,
+                                    tint = Color.White,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(text = "Proteger", color = Color.White)
+                            }
+                            if (photo.mediaType == MediaType.PHOTO) {
+                                OutlinedButton(
+                                    onClick = onSearchSimilar,
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.ImageSearch,
+                                        contentDescription = null,
+                                        tint = Color.White,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(text = "Similares", color = Color.White)
+                                }
+                            }
                         }
                     }
                 }
             }
         }
     }
-}
-
-@Composable
-private fun AnalyzerSettingsDialog(
-    currentConfig: AnalyzerConfig,
-    onApply: (AnalyzerConfig) -> Unit,
-    onDismiss: () -> Unit
-) {
-    var hammingSlider by remember(currentConfig) {
-        mutableFloatStateOf(currentConfig.maxHammingDistanceForSimilar.toFloat())
-    }
-    var blurSlider by remember(currentConfig) {
-        mutableFloatStateOf(currentConfig.blurryLaplacianThreshold.toFloat())
-    }
-    var memeSlider by remember(currentConfig) {
-        mutableFloatStateOf(currentConfig.memeScoreThreshold.toFloat())
-    }
-
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(text = "Ajustes del motor") },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text(
-                    text = "Similitud (distancia Hamming): ≤ ${hammingSlider.roundToInt()}",
-                    style = MaterialTheme.typography.bodyMedium,
-                    fontWeight = FontWeight.Medium
-                )
-                Slider(
-                    value = hammingSlider,
-                    onValueChange = { hammingSlider = it },
-                    valueRange = 2f..20f,
-                    steps = 17
-                )
-
-                HorizontalDivider()
-
-                Text(
-                    text = "Fotos borrosas (Laplaciano): < ${blurSlider.roundToInt()}",
-                    style = MaterialTheme.typography.bodyMedium,
-                    fontWeight = FontWeight.Medium
-                )
-                Slider(
-                    value = blurSlider,
-                    onValueChange = { blurSlider = it },
-                    valueRange = 20f..200f,
-                    steps = 17
-                )
-
-                HorizontalDivider()
-
-                Text(
-                    text = "Sensibilidad detector de memes: ≥ ${memeSlider.roundToInt()} pts",
-                    style = MaterialTheme.typography.bodyMedium,
-                    fontWeight = FontWeight.Medium
-                )
-                Slider(
-                    value = memeSlider,
-                    onValueChange = { memeSlider = it },
-                    valueRange = 30f..90f,
-                    steps = 11
-                )
-                Text(
-                    text = "Menor umbral = detecta más memes. Mayor umbral = más estricto. Se reaplica al instante sobre Room.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.primary
-                )
-            }
-        },
-        confirmButton = {
-            Button(
-                onClick = {
-                    onApply(
-                        currentConfig.copy(
-                            maxHammingDistanceForSimilar = hammingSlider.roundToInt(),
-                            blurryLaplacianThreshold = blurSlider.roundToInt().toDouble(),
-                            memeScoreThreshold = memeSlider.roundToInt()
-                        )
-                    )
-                }
-            ) {
-                Text(text = "Aplicar sobre caché")
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text(text = "Cancelar")
-            }
-        }
-    )
 }
 
 @Composable

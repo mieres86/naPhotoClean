@@ -4,9 +4,13 @@ import androidx.room.Entity
 import androidx.room.Index
 import androidx.room.PrimaryKey
 
+object MediaType {
+    const val PHOTO = "PHOTO"
+    const val VIDEO = "VIDEO"
+}
+
 /**
- * Local Room cache for gallery photos keyed by [mediaStoreId] and [dateModified].
- * Avoids re-analyzing unchanged photos across scans and tracks review, session, and meme state.
+ * Local Room cache for gallery photos and videos keyed by [mediaStoreId] and [dateModified].
  */
 @Entity(
     tableName = "analyzed_photos",
@@ -15,7 +19,9 @@ import androidx.room.PrimaryKey
         Index(value = ["similarGroupId"]),
         Index(value = ["isAnalyzed"]),
         Index(value = ["isReviewed"]),
-        Index(value = ["isMeme"])
+        Index(value = ["isMeme"]),
+        Index(value = ["isProtected"]),
+        Index(value = ["mediaType"])
     ]
 )
 data class AnalyzedPhotoEntity(
@@ -42,5 +48,11 @@ data class AnalyzedPhotoEntity(
     val analysisSessionId: Long = 0L,
     val isMeme: Boolean = false,
     val memeScore: Int = 0,
-    val memeAnalyzed: Boolean = false
+    val memeAnalyzed: Boolean = false,
+    val mediaType: String = MediaType.PHOTO,
+    val durationMs: Long = 0L,
+    val isDocument: Boolean = false,
+    val isDark: Boolean = false,
+    val isProtected: Boolean = false,
+    val dateTaken: Long = 0L
 )

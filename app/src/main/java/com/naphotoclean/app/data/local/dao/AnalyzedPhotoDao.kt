@@ -79,6 +79,12 @@ interface AnalyzedPhotoDao {
     @Query("UPDATE analyzed_photos SET isReviewed = :reviewed WHERE mediaStoreId IN (:mediaStoreIds)")
     suspend fun markAsReviewed(mediaStoreIds: List<Long>, reviewed: Boolean)
 
+    @Query("UPDATE analyzed_photos SET isProtected = :isProtected WHERE mediaStoreId IN (:mediaStoreIds)")
+    suspend fun setProtected(mediaStoreIds: List<Long>, isProtected: Boolean)
+
+    @Query("SELECT * FROM analyzed_photos WHERE isProtected = 1 ORDER BY dateModified DESC")
+    fun observeProtected(): Flow<List<AnalyzedPhotoEntity>>
+
     @Query("DELETE FROM analyzed_photos WHERE mediaStoreId IN (:mediaStoreIds)")
     suspend fun deleteByIds(mediaStoreIds: List<Long>)
 

@@ -94,12 +94,13 @@ class PhotoSyncRepository(
             analyzedPhotoDao.deleteByIds(chunk)
         }
 
-        // Upsert new or modified photos with isAnalyzed = false so Phase 3 picks them up
+        // Upsert new or modified items; videos don't need photo OCR/face decoding so mark analyzed immediately
         if (diff.newOrModified.isNotEmpty()) {
             val entities = diff.newOrModified.map { photo ->
+                val isVideo = photo.mediaType == com.naphotoclean.app.data.local.entity.MediaType.VIDEO
                 AnalyzedPhotoEntity(
                     mediaStoreId = photo.mediaStoreId,
-                    contentUri = photo.contentUri.toString(),
+                    contentUri = photo.contentUri,
                     displayName = photo.displayName,
                     bucketId = photo.bucketId,
                     bucketName = photo.bucketName,
@@ -107,8 +108,12 @@ class PhotoSyncRepository(
                     sizeBytes = photo.sizeBytes,
                     width = photo.width,
                     height = photo.height,
-                    isScreenshot = isLikelyScreenshot(photo),
-                    isAnalyzed = false
+                    isScreenshot = !isVideo && isLikelyScreenshot(photo),
+                    isAnalyzed = isVideo,
+                    memeAnalyzed = isVideo,
+                    mediaType = photo.mediaType,
+                    durationMs = photo.durationMs,
+                    dateTaken = photo.dateTaken
                 )
             }
             entities.chunked(SQLITE_BIND_CHUNK_SIZE).forEach { chunk ->

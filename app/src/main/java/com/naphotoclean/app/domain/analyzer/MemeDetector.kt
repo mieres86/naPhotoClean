@@ -26,11 +26,12 @@ data class MemeSignals(
 
 data class MemeDetectionResult(
     val isMeme: Boolean,
-    val score: Int
+    val score: Int,
+    val isDocument: Boolean = false
 )
 
 /**
- * Pure-Kotlin meme scoring and document/receipt exclusion engine (100% JVM unit-testable).
+ * Pure-Kotlin meme scoring and document/receipt classifier (100% JVM unit-testable).
  */
 object MemeScorer {
 
@@ -77,12 +78,16 @@ object MemeScorer {
             }
         }
 
+        val isDocument = (hasDocumentKeyword && signals.wordCount >= 4) ||
+            signals.wordCount > 45 ||
+            (signals.solidBackgroundRatio >= 0.72 && signals.wordCount >= 12)
+
         // Hard exclusion for obvious documents/receipts/dense text pages
         if (hasDocumentKeyword && signals.wordCount >= 4) {
-            return MemeDetectionResult(isMeme = false, score = 10)
+            return MemeDetectionResult(isMeme = false, score = 10, isDocument = true)
         }
         if (signals.wordCount > 50) {
-            return MemeDetectionResult(isMeme = false, score = 10)
+            return MemeDetectionResult(isMeme = false, score = 10, isDocument = true)
         }
 
         var score = 0
@@ -118,7 +123,6 @@ object MemeScorer {
                 score += if (signals.hasTopOrBottomTextBand) 10 else 0
             }
             signals.wordCount > 35 -> {
-                // Too dense for a typical meme (likely article/document/screenshot of text)
                 score -= 45
             }
         }
@@ -134,8 +138,9 @@ object MemeScorer {
 
         val clamped = score.coerceIn(0, 100)
         return MemeDetectionResult(
-            isMeme = clamped >= threshold.coerceIn(1, 100),
-            score = clamped
+            isMeme = !isDocument && clamped >= threshold.coerceIn(1, 100),
+            score = clamped,
+            isDocument = isDocument
         )
     }
 

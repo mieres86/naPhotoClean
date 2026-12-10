@@ -352,6 +352,9 @@ class PhotoAnalysisEngine(
     }
 
     private suspend fun analyzeMemeOnly(entity: AnalyzedPhotoEntity): AnalyzedPhotoEntity {
+        if (entity.mediaType == com.naphotoclean.app.data.local.entity.MediaType.VIDEO) {
+            return entity.copy(isMeme = false, memeScore = 0, memeAnalyzed = true)
+        }
         val bitmap = thumbnailLoader.loadThumbnail(
             contentUriString = entity.contentUri,
             targetSizePx = config.thumbnailSizePx
@@ -367,9 +370,12 @@ class PhotoAnalysisEngine(
                 bitmap = bitmap,
                 threshold = config.memeScoreThreshold
             )
+            val isDark = DarkPhotoDetector.isDarkPhoto(bitmap, config.darkLuminanceThreshold)
             entity.copy(
                 isMeme = memeResult.isMeme,
                 memeScore = memeResult.score,
+                isDocument = memeResult.isDocument,
+                isDark = isDark,
                 memeAnalyzed = true
             )
         } finally {
@@ -380,6 +386,28 @@ class PhotoAnalysisEngine(
     }
 
     private suspend fun analyzeSinglePhoto(photo: PhotoItem, sessionId: Long): AnalyzedPhotoEntity {
+        if (photo.mediaType == com.naphotoclean.app.data.local.entity.MediaType.VIDEO) {
+            return AnalyzedPhotoEntity(
+                mediaStoreId = photo.mediaStoreId,
+                contentUri = photo.contentUri,
+                displayName = photo.displayName,
+                bucketId = photo.bucketId,
+                bucketName = photo.bucketName,
+                dateModified = photo.dateModified,
+                sizeBytes = photo.sizeBytes,
+                width = photo.width,
+                height = photo.height,
+                isAnalyzed = true,
+                analyzedAt = System.currentTimeMillis(),
+                isReviewed = false,
+                analysisSessionId = sessionId,
+                memeAnalyzed = true,
+                mediaType = photo.mediaType,
+                durationMs = photo.durationMs,
+                dateTaken = photo.dateTaken
+            )
+        }
+
         val bitmap = thumbnailLoader.loadThumbnail(
             contentUriString = photo.contentUri,
             targetSizePx = config.thumbnailSizePx
@@ -403,7 +431,10 @@ class PhotoAnalysisEngine(
                 analysisSessionId = sessionId,
                 isMeme = false,
                 memeScore = 0,
-                memeAnalyzed = true
+                memeAnalyzed = true,
+                mediaType = photo.mediaType,
+                durationMs = photo.durationMs,
+                dateTaken = photo.dateTaken
             )
         }
 
@@ -420,6 +451,7 @@ class PhotoAnalysisEngine(
                 bitmap = bitmap,
                 threshold = config.memeScoreThreshold
             )
+            val isDark = DarkPhotoDetector.isDarkPhoto(bitmap, config.darkLuminanceThreshold)
             val isScreenshot = PhotoClassifier.isScreenshot(photo)
             val isBlurry = !isScreenshot && PhotoClassifier.isBlurry(sharpness, config)
 
@@ -445,7 +477,12 @@ class PhotoAnalysisEngine(
                 analysisSessionId = sessionId,
                 isMeme = memeResult.isMeme,
                 memeScore = memeResult.score,
-                memeAnalyzed = true
+                memeAnalyzed = true,
+                mediaType = photo.mediaType,
+                durationMs = photo.durationMs,
+                isDocument = memeResult.isDocument,
+                isDark = isDark,
+                dateTaken = photo.dateTaken
             )
         } finally {
             if (!bitmap.isRecycled) {
