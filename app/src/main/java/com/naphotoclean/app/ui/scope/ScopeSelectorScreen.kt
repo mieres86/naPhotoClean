@@ -69,6 +69,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
 import com.naphotoclean.app.data.mediastore.MediaFolder
+import com.naphotoclean.app.data.preferences.CleanupStats
 import com.naphotoclean.app.domain.analyzer.AnalysisProgress
 import com.naphotoclean.app.domain.analyzer.AnalysisStatus
 import com.naphotoclean.app.ui.permissions.GalleryAccessLevel
@@ -79,8 +80,11 @@ import com.naphotoclean.app.util.StorageFormatter
 @Composable
 fun ScopeSelectorScreen(
     viewModel: ScopeSelectorViewModel,
+    cleanupStats: CleanupStats = CleanupStats(),
+    spaceAlertThresholdMb: Int = 500,
     onOpenSimilarSearch: () -> Unit = {},
     onOpenTrash: () -> Unit = {},
+    onOpenSettings: () -> Unit = {},
     onOpenGallery: (bucketIds: Set<String>?) -> Unit = {},
     onAnalysisCompleted: (bucketIds: Set<String>?, progress: AnalysisProgress) -> Unit = { _, _ -> }
 ) {
@@ -141,7 +145,7 @@ fun ScopeSelectorScreen(
                             fontWeight = FontWeight.SemiBold
                         )
                         Text(
-                            text = "Selecciona carpetas o toda la galería",
+                            text = "Carpetas del dispositivo",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -167,15 +171,12 @@ fun ScopeSelectorScreen(
                                 contentDescription = "Papelera"
                             )
                         }
-                        IconButton(
-                            onClick = { viewModel.loadFolders() },
-                            enabled = !uiState.isLoading && !analysisProgress.isRunning
-                        ) {
-                            Icon(
-                                imageVector = Icons.Outlined.Refresh,
-                                contentDescription = "Actualizar carpetas"
-                            )
-                        }
+                    }
+                    IconButton(onClick = onOpenSettings) {
+                        Icon(
+                            imageVector = Icons.Outlined.Settings,
+                            contentDescription = "Ajustes"
+                        )
                     }
                 }
             )
@@ -243,13 +244,14 @@ fun ScopeSelectorScreen(
                 else -> {
                     FolderSelectionList(
                         uiState = uiState,
+                        cleanupStats = cleanupStats,
+                        spaceAlertThresholdMb = spaceAlertThresholdMb,
                         isPartialAccess = accessLevel == GalleryAccessLevel.PARTIAL,
                         onRequestFullAccess = {
                             permissionLauncher.launch(
                                 GalleryPermissionHelper.requiredPermissions()
                             )
                         },
-                        onOpenSimilarSearch = onOpenSimilarSearch,
                         onToggleAllGallery = viewModel::toggleAllGallery,
                         onToggleFolder = viewModel::toggleFolder
                     )
@@ -507,9 +509,10 @@ private fun PermissionRequiredContent(
 @Composable
 private fun FolderSelectionList(
     uiState: ScopeSelectorUiState,
+    cleanupStats: CleanupStats,
+    spaceAlertThresholdMb: Int,
     isPartialAccess: Boolean,
     onRequestFullAccess: () -> Unit,
-    onOpenSimilarSearch: () -> Unit,
     onToggleAllGallery: () -> Unit,
     onToggleFolder: (String) -> Unit
 ) {
@@ -535,61 +538,57 @@ private fun FolderSelectionList(
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
                         Text(
-                            text = "Acceso limitado: solo se muestran las fotos seleccionadas.",
+                            text = "Acceso limitado: solo se muestran los elementos seleccionados.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSecondaryContainer,
                             modifier = Modifier.weight(1f)
                         )
                         Spacer(modifier = Modifier.width(8.dp))
                         TextButton(onClick = onRequestFullAccess) {
-                            Text(text = "Permitir todas")
+                            Text(text = "Permitir todo")
                         }
                     }
                 }
             }
         }
 
-        item(key = "similar_search_shortcut") {
-            Card(
-                onClick = onOpenSimilarSearch,
-                colors = CardDefaults.cardColors(
-                    containerColor = MaterialTheme.colorScheme.secondaryContainer
-                ),
-                shape = RoundedCornerShape(16.dp),
+        // Compact discreet historical cleanup stats card
+        item(key = "cleanup_stats_card") {
+            val thresholdBytes = spaceAlertThresholdMb.toLong() * 1024L * 1024L
+            val showSpaceNotice = uiState.totalSizeBytes >= thresholdBytes
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(14.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = MaterialTheme.colorScheme.secondary,
-                        modifier = Modifier.size(44.dp)
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(
-                                imageVector = Icons.Outlined.ImageSearch,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.onSecondary,
-                                modifier = Modifier.size(24.dp)
-                            )
-                        }
-                    }
-                    Spacer(modifier = Modifier.width(12.dp))
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "Buscar similares a una foto",
-                            style = MaterialTheme.typography.titleSmall,
+                            text = "Espacio liberado histórico: ${StorageFormatter.formatBytes(cleanupStats.totalBytesFreed)}",
+                            style = MaterialTheme.typography.labelLarge,
                             fontWeight = FontWeight.SemiBold,
-                            color = MaterialTheme.colorScheme.onSecondaryContainer
+                            color = MaterialTheme.colorScheme.primary
                         )
+                        val subtitle = when {
+                            cleanupStats.totalItemsCleaned > 0 && showSpaceNotice ->
+                                "${cleanupStats.totalItemsCleaned} elementos limpiados · Tienes ${StorageFormatter.formatBytes(uiState.totalSizeBytes)} por revisar"
+                            cleanupStats.totalItemsCleaned > 0 ->
+                                "${cleanupStats.totalItemsCleaned} elementos limpiados en total"
+                            showSpaceNotice ->
+                                "Tienes ${StorageFormatter.formatBytes(uiState.totalSizeBytes)} en galería listos para revisar"
+                            else ->
+                                "100 % local y privado en tu dispositivo"
+                        }
                         Text(
-                            text = "Elige una imagen y filtra por % de similitud",
+                            text = subtitle,
                             style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.8f)
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
                 }
