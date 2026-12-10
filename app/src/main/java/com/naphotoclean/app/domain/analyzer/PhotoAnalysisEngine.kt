@@ -46,6 +46,7 @@ data class AnalysisProgress(
     val withoutPeopleCount: Int = 0,
     val blurryCount: Int = 0,
     val screenshotsCount: Int = 0,
+    val latestSessionId: Long = 0L,
     val errorMessage: String? = null
 ) {
     val isRunning: Boolean
@@ -174,6 +175,7 @@ class PhotoAnalysisEngine(
         onCompleted: (AnalysisProgress) -> Unit
     ) {
         try {
+            val sessionId = System.currentTimeMillis()
             _progress.value = AnalysisProgress(status = AnalysisStatus.SYNCING)
 
             val normalizedBuckets = bucketIds?.filter { it.isNotBlank() }?.toSet().orEmpty()
@@ -189,12 +191,13 @@ class PhotoAnalysisEngine(
                     totalToAnalyze = pending.size,
                     totalInScope = syncResult.totalInScope,
                     cachedCount = syncResult.cachedUnchangedCount,
-                    currentFolderName = pending.firstOrNull()?.bucketName.orEmpty()
+                    currentFolderName = pending.firstOrNull()?.bucketName.orEmpty(),
+                    latestSessionId = sessionId
                 )
             }
 
             if (pending.isNotEmpty()) {
-                processPendingPhotos(pending)
+                processPendingPhotos(pending, sessionId)
             }
 
             // Group similar photos across all analyzed photos in the selected scope
@@ -243,7 +246,8 @@ class PhotoAnalysisEngine(
                 similarPhotosCount = groups.sumOf { it.memberIds.size },
                 withoutPeopleCount = analyzedInScope.count { it.hasPerson == false },
                 blurryCount = analyzedInScope.count { it.isBlurry },
-                screenshotsCount = analyzedInScope.count { it.isScreenshot }
+                screenshotsCount = analyzedInScope.count { it.isScreenshot },
+                latestSessionId = sessionId
             )
             _progress.value = finalState
             onCompleted(finalState)
@@ -260,7 +264,7 @@ class PhotoAnalysisEngine(
         }
     }
 
-    private suspend fun processPendingPhotos(pending: List<PhotoItem>) {
+    private suspend fun processPendingPhotos(pending: List<PhotoItem>, sessionId: Long) {
         val semaphore = Semaphore(permits = maxParallelism.coerceAtLeast(1))
         val processedCounter = AtomicInteger(0)
 
@@ -271,7 +275,7 @@ class PhotoAnalysisEngine(
                     async(dispatcher) {
                         semaphore.withPermit {
                             if (!isActive) return@withPermit null
-                            val result = analyzeSinglePhoto(photo)
+                            val result = analyzeSinglePhoto(photo, sessionId)
                             val done = processedCounter.incrementAndGet()
                             _progress.update { current ->
                                 current.copy(
@@ -291,7 +295,7 @@ class PhotoAnalysisEngine(
         }
     }
 
-    private suspend fun analyzeSinglePhoto(photo: PhotoItem): AnalyzedPhotoEntity {
+    private suspend fun analyzeSinglePhoto(photo: PhotoItem, sessionId: Long): AnalyzedPhotoEntity {
         val bitmap = thumbnailLoader.loadThumbnail(
             contentUriString = photo.contentUri,
             targetSizePx = config.thumbnailSizePx
@@ -310,7 +314,9 @@ class PhotoAnalysisEngine(
                 height = photo.height,
                 isScreenshot = PhotoClassifier.isScreenshot(photo),
                 isAnalyzed = true,
-                analyzedAt = System.currentTimeMillis()
+                analyzedAt = System.currentTimeMillis(),
+                isReviewed = false,
+                analysisSessionId = sessionId
             )
         }
 
@@ -338,7 +344,9 @@ class PhotoAnalysisEngine(
                 isScreenshot = isScreenshot,
                 isBlurry = isBlurry,
                 isAnalyzed = true,
-                analyzedAt = System.currentTimeMillis()
+                analyzedAt = System.currentTimeMillis(),
+                isReviewed = false,
+                analysisSessionId = sessionId
             )
         } finally {
             if (!bitmap.isRecycled) {

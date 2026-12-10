@@ -70,6 +70,9 @@ interface AnalyzedPhotoDao {
     @Query("SELECT * FROM analyzed_photos WHERE similarGroupId IS NOT NULL ORDER BY similarGroupId, sharpnessScore DESC")
     fun observeSimilarGrouped(): Flow<List<AnalyzedPhotoEntity>>
 
+    @Query("UPDATE analyzed_photos SET isReviewed = :reviewed WHERE mediaStoreId IN (:mediaStoreIds)")
+    suspend fun markAsReviewed(mediaStoreIds: List<Long>, reviewed: Boolean)
+
     @Query("DELETE FROM analyzed_photos WHERE mediaStoreId IN (:mediaStoreIds)")
     suspend fun deleteByIds(mediaStoreIds: List<Long>)
 

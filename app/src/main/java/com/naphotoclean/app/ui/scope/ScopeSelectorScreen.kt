@@ -22,6 +22,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.AutoAwesome
+import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.ImageSearch
 import androidx.compose.material.icons.outlined.PhotoLibrary
@@ -79,6 +80,7 @@ import com.naphotoclean.app.util.StorageFormatter
 fun ScopeSelectorScreen(
     viewModel: ScopeSelectorViewModel,
     onOpenSimilarSearch: () -> Unit = {},
+    onOpenTrash: () -> Unit = {},
     onAnalysisCompleted: (bucketIds: Set<String>?, progress: AnalysisProgress) -> Unit = { _, _ -> }
 ) {
     val context = LocalContext.current
@@ -153,6 +155,15 @@ fun ScopeSelectorScreen(
                             Icon(
                                 imageVector = Icons.Outlined.ImageSearch,
                                 contentDescription = "Buscar fotos similares"
+                            )
+                        }
+                        IconButton(
+                            onClick = onOpenTrash,
+                            enabled = !analysisProgress.isRunning
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.DeleteOutline,
+                                contentDescription = "Papelera"
                             )
                         }
                         IconButton(

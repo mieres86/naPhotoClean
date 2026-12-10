@@ -55,12 +55,16 @@ data class SimilarMatchItem(
     val width: Int,
     val height: Int,
     val hammingDistance: Int,
-    val similarityPercent: Int
+    val similarityPercent: Int,
+    val wasPreviouslyAnalyzed: Boolean = false,
+    val isReviewed: Boolean = false
 )
 
 data class SimilarSearchUiState(
     val referenceUri: String? = null,
     val minSimilarityPercent: Int = 85,
+    val onlyNotPreviouslyAnalyzed: Boolean = false,
+    val hideReviewed: Boolean = false,
     val isSearching: Boolean = false,
     val processedCount: Int = 0,
     val totalCount: Int = 0,
@@ -73,7 +77,11 @@ data class SimilarSearchUiState(
 ) {
     val filteredMatches: List<SimilarMatchItem>
         get() = allScoredCandidates
-            .filter { it.similarityPercent >= minSimilarityPercent }
+            .filter { item ->
+                item.similarityPercent >= minSimilarityPercent &&
+                    (!onlyNotPreviouslyAnalyzed || !item.wasPreviouslyAnalyzed) &&
+                    (!hideReviewed || !item.isReviewed)
+            }
             .sortedWith(
                 compareByDescending<SimilarMatchItem> { it.dateModified }
                     .thenByDescending { it.similarityPercent }
@@ -147,7 +155,6 @@ class SimilarSearchViewModel(
                 val galleryPhotos = mediaStoreRepository.queryPhotos(bucketIds = null)
                 val cachedById = withContext(Dispatchers.IO) {
                     analyzedPhotoDao.getAllAnalyzed()
-                        .filter { it.dHash != null }
                         .associateBy { it.mediaStoreId }
                 }
 
@@ -195,7 +202,12 @@ class SimilarSearchViewModel(
                     async(Dispatchers.Default) {
                         semaphore.withPermit {
                             val cached = cachedById[photo.mediaStoreId]
-                            val hash = if (cached != null && cached.dateModified == photo.dateModified && cached.dHash != null) {
+                            val wasPreviouslyAnalyzed = cached != null &&
+                                cached.dateModified == photo.dateModified &&
+                                cached.isAnalyzed
+                            val isReviewed = cached?.isReviewed == true
+
+                            val hash = if (wasPreviouslyAnalyzed && cached?.dHash != null) {
                                 cached.dHash
                             } else {
                                 val bmp = thumbnailLoader.loadThumbnail(photo.contentUri, targetSizePx = 224)
@@ -218,7 +230,6 @@ class SimilarSearchViewModel(
                             if (hash == null) return@withPermit null
                             val distance = PerceptualHasher.hammingDistance(referenceHash, hash)
                             val similarity = SimilarityScoreHelper.similarityPercent(distance)
-                            // Keep candidates >= 50% so moving the similarity slider filters instantaneously
                             if (similarity < MIN_STORED_SIMILARITY_PERCENT) return@withPermit null
 
                             SimilarMatchItem(
@@ -231,7 +242,9 @@ class SimilarSearchViewModel(
                                 width = photo.width,
                                 height = photo.height,
                                 hammingDistance = distance,
-                                similarityPercent = similarity
+                                similarityPercent = similarity,
+                                wasPreviouslyAnalyzed = wasPreviouslyAnalyzed,
+                                isReviewed = isReviewed
                             )
                         }
                     }
@@ -246,15 +259,50 @@ class SimilarSearchViewModel(
     fun updateMinSimilarityPercent(percent: Int) {
         val clamped = percent.coerceIn(MIN_STORED_SIMILARITY_PERCENT, 100)
         _uiState.update { current ->
-            val validIds = current.allScoredCandidates
-                .asSequence()
-                .filter { it.similarityPercent >= clamped }
-                .map { it.mediaStoreId }
-                .toSet()
-            current.copy(
-                minSimilarityPercent = clamped,
-                selectedIds = current.selectedIds.filterTo(mutableSetOf()) { it in validIds }
-            )
+            val updated = current.copy(minSimilarityPercent = clamped)
+            val validIds = updated.filteredMatches.mapTo(mutableSetOf()) { it.mediaStoreId }
+            updated.copy(selectedIds = current.selectedIds.filterTo(mutableSetOf()) { it in validIds })
+        }
+    }
+
+    fun toggleOnlyNotPreviouslyAnalyzed() {
+        _uiState.update { current ->
+            val updated = current.copy(onlyNotPreviouslyAnalyzed = !current.onlyNotPreviouslyAnalyzed)
+            val validIds = updated.filteredMatches.mapTo(mutableSetOf()) { it.mediaStoreId }
+            updated.copy(selectedIds = current.selectedIds.filterTo(mutableSetOf()) { it in validIds })
+        }
+    }
+
+    fun toggleHideReviewed() {
+        _uiState.update { current ->
+            val updated = current.copy(hideReviewed = !current.hideReviewed)
+            val validIds = updated.filteredMatches.mapTo(mutableSetOf()) { it.mediaStoreId }
+            updated.copy(selectedIds = current.selectedIds.filterTo(mutableSetOf()) { it in validIds })
+        }
+    }
+
+    fun markVisibleUnselectedAsReviewed() {
+        val state = _uiState.value
+        val toMark = state.filteredMatches.filter { it.mediaStoreId !in state.selectedIds }
+        if (toMark.isEmpty()) return
+
+        val ids = toMark.map { it.mediaStoreId }
+        val idSet = ids.toSet()
+
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) {
+                ids.chunked(500).forEach { chunk ->
+                    analyzedPhotoDao.markAsReviewed(chunk, true)
+                }
+            }
+            _uiState.update { current ->
+                current.copy(
+                    allScoredCandidates = current.allScoredCandidates.map { item ->
+                        if (item.mediaStoreId in idSet) item.copy(isReviewed = true) else item
+                    },
+                    snackbarMessage = "${ids.size} fotos marcadas como conservadas (revisadas)"
+                )
+            }
         }
     }
 

@@ -22,6 +22,9 @@ import kotlinx.coroutines.withContext
 data class ReviewUiState(
     val activeCategory: ReviewCategory = ReviewCategory.SIMILAR,
     val allAnalyzedPhotos: List<AnalyzedPhotoEntity> = emptyList(),
+    val latestSessionId: Long = 0L,
+    val onlyNewInLastScan: Boolean = false,
+    val hideReviewed: Boolean = false,
     val similarGroups: List<SimilarGroupUi> = emptyList(),
     val withoutPeoplePhotos: List<AnalyzedPhotoEntity> = emptyList(),
     val screenshotPhotos: List<AnalyzedPhotoEntity> = emptyList(),
@@ -81,12 +84,17 @@ class ReviewViewModel(
     val uiState: StateFlow<ReviewUiState> = _uiState.asStateFlow()
 
     private var activeScopeBuckets: Set<String>? = null
+    private var latestRawAnalyzed: List<AnalyzedPhotoEntity> = emptyList()
     private var observeJob: Job? = null
     private var pendingTrashBatch: List<AnalyzedPhotoEntity> = emptyList()
 
-    fun bindScope(bucketIds: Set<String>?) {
+    fun bindScope(bucketIds: Set<String>?, sessionId: Long = 0L) {
         val normalized = bucketIds?.filter { it.isNotBlank() }?.toSet().orEmpty()
         activeScopeBuckets = if (normalized.isEmpty()) null else normalized
+
+        if (sessionId > 0L) {
+            _uiState.update { it.copy(latestSessionId = sessionId) }
+        }
 
         observeJob?.cancel()
         observeJob = viewModelScope.launch {
@@ -97,30 +105,88 @@ class ReviewViewModel(
             }
 
             flow.collect { rawPhotos ->
-                val analyzed = rawPhotos.filter { it.isAnalyzed }
-                val similarGroups = ReviewSelectionHelper.buildSimilarGroups(analyzed)
-                val withoutPeople = analyzed
-                    .filter { it.hasPerson == false }
-                    .sortedWith(compareByDescending<AnalyzedPhotoEntity> { it.dateModified }.thenByDescending { it.mediaStoreId })
-                val screenshots = analyzed
-                    .filter { it.isScreenshot }
-                    .sortedWith(compareByDescending<AnalyzedPhotoEntity> { it.dateModified }.thenByDescending { it.mediaStoreId })
-                val blurry = analyzed
-                    .filter { it.isBlurry }
-                    .sortedWith(compareByDescending<AnalyzedPhotoEntity> { it.dateModified }.thenByDescending { it.mediaStoreId })
+                latestRawAnalyzed = rawPhotos.filter { it.isAnalyzed }
+                rebuildFilteredLists()
+            }
+        }
+    }
 
-                val validIds = analyzed.mapTo(mutableSetOf()) { it.mediaStoreId }
-                _uiState.update { current ->
-                    current.copy(
-                        allAnalyzedPhotos = analyzed,
-                        similarGroups = similarGroups,
-                        withoutPeoplePhotos = withoutPeople,
-                        screenshotPhotos = screenshots,
-                        blurryPhotos = blurry,
-                        selectedIds = current.selectedIds.filterTo(mutableSetOf()) { it in validIds },
-                        previewPhoto = current.previewPhoto?.takeIf { it.mediaStoreId in validIds }
-                    )
+    private fun rebuildFilteredLists() {
+        val current = _uiState.value
+        val filtered = latestRawAnalyzed.filter { entity ->
+            val passNew = !current.onlyNewInLastScan ||
+                (current.latestSessionId > 0L && entity.analysisSessionId == current.latestSessionId)
+            val passReviewed = !current.hideReviewed || !entity.isReviewed
+            passNew && passReviewed
+        }
+
+        val similarGroups = ReviewSelectionHelper.buildSimilarGroups(filtered)
+        val withoutPeople = filtered
+            .filter { it.hasPerson == false }
+            .sortedWith(compareByDescending<AnalyzedPhotoEntity> { it.dateModified }.thenByDescending { it.mediaStoreId })
+        val screenshots = filtered
+            .filter { it.isScreenshot }
+            .sortedWith(compareByDescending<AnalyzedPhotoEntity> { it.dateModified }.thenByDescending { it.mediaStoreId })
+        val blurry = filtered
+            .filter { it.isBlurry }
+            .sortedWith(compareByDescending<AnalyzedPhotoEntity> { it.dateModified }.thenByDescending { it.mediaStoreId })
+
+        val validIds = filtered.mapTo(mutableSetOf()) { it.mediaStoreId }
+        _uiState.update { state ->
+            state.copy(
+                allAnalyzedPhotos = latestRawAnalyzed,
+                similarGroups = similarGroups,
+                withoutPeoplePhotos = withoutPeople,
+                screenshotPhotos = screenshots,
+                blurryPhotos = blurry,
+                selectedIds = state.selectedIds.filterTo(mutableSetOf()) { it in validIds },
+                previewPhoto = state.previewPhoto?.takeIf { it.mediaStoreId in validIds }
+            )
+        }
+    }
+
+    fun toggleOnlyNewInLastScan() {
+        _uiState.update { it.copy(onlyNewInLastScan = !it.onlyNewInLastScan) }
+        rebuildFilteredLists()
+    }
+
+    fun toggleHideReviewed() {
+        _uiState.update { it.copy(hideReviewed = !it.hideReviewed) }
+        rebuildFilteredLists()
+    }
+
+    fun markVisibleUnselectedAsReviewed() {
+        val state = _uiState.value
+        val toMark = (state.visiblePhotoIdsForActiveCategory() - state.selectedIds).toList()
+        if (toMark.isEmpty()) return
+
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) {
+                toMark.chunked(500).forEach { chunk ->
+                    analyzedPhotoDao.markAsReviewed(chunk, true)
                 }
+            }
+            _uiState.update {
+                it.copy(
+                    snackbarMessage = "${toMark.size} fotos marcadas como conservadas (revisadas)"
+                )
+            }
+        }
+    }
+
+    fun markPhotoAsReviewed(mediaStoreId: Long, reviewed: Boolean = true) {
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) {
+                analyzedPhotoDao.markAsReviewed(listOf(mediaStoreId), reviewed)
+            }
+            _uiState.update {
+                it.copy(
+                    snackbarMessage = if (reviewed) {
+                        "Foto marcada como conservada"
+                    } else {
+                        "Foto marcada como pendiente de revisar"
+                    }
+                )
             }
         }
     }
@@ -215,9 +281,6 @@ class ReviewViewModel(
         pendingTrashBatch = emptyList()
     }
 
-    /**
-     * Fallback deletion for Android 10 and below where [MediaStore.createTrashRequest] is unavailable.
-     */
     fun deleteSelectedLegacyFallback() {
         val batch = _uiState.value.selectedPhotos
         if (batch.isEmpty()) return

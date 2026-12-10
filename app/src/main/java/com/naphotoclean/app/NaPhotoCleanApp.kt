@@ -3,11 +3,13 @@ package com.naphotoclean.app
 import android.app.Application
 import com.naphotoclean.app.data.local.NaPhotoCleanDatabase
 import com.naphotoclean.app.data.mediastore.MediaStoreRepository
+import com.naphotoclean.app.data.preferences.TrashRetentionPreferences
 import com.naphotoclean.app.data.repository.PhotoSyncRepository
 import com.naphotoclean.app.domain.analyzer.AnalyzerConfig
 import com.naphotoclean.app.domain.analyzer.MlKitPersonDetector
 import com.naphotoclean.app.domain.analyzer.PhotoAnalysisEngine
 import com.naphotoclean.app.domain.analyzer.ThumbnailLoader
+import com.naphotoclean.app.worker.TrashCleanupWorker
 
 class NaPhotoCleanApp : Application() {
 
@@ -21,6 +23,9 @@ class NaPhotoCleanApp : Application() {
         private set
 
     lateinit var photoAnalysisEngine: PhotoAnalysisEngine
+        private set
+
+    lateinit var trashRetentionPreferences: TrashRetentionPreferences
         private set
 
     override fun onCreate() {
@@ -38,5 +43,7 @@ class NaPhotoCleanApp : Application() {
             personDetector = MlKitPersonDetector(),
             initialConfig = AnalyzerConfig()
         )
+        trashRetentionPreferences = TrashRetentionPreferences(this)
+        TrashCleanupWorker.scheduleDaily(this)
     }
 }

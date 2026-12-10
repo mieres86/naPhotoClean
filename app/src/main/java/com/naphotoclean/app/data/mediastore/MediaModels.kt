@@ -22,3 +22,15 @@ data class PhotoItem(
     val height: Int,
     val relativePath: String? = null
 )
+
+data class TrashedPhotoItem(
+    val mediaStoreId: Long,
+    val contentUri: String,
+    val displayName: String,
+    val bucketName: String,
+    val dateModified: Long,
+    val dateExpires: Long?,
+    val sizeBytes: Long,
+    val width: Int,
+    val height: Int
+)

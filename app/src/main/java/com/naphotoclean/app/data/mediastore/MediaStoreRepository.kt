@@ -210,6 +210,104 @@ class MediaStoreRepository(
         results
     }
 
+    /**
+     * Queries photos currently in Android's system Trash (Android 11+ / API 30+).
+     */
+    suspend fun queryTrashedPhotos(): List<TrashedPhotoItem> = withContext(Dispatchers.IO) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
+            return@withContext emptyList()
+        }
+
+        val projection = arrayOf(
+            MediaStore.Images.Media._ID,
+            MediaStore.Images.Media.DISPLAY_NAME,
+            MediaStore.Images.Media.BUCKET_DISPLAY_NAME,
+            MediaStore.Images.Media.DATE_MODIFIED,
+            MediaStore.Images.Media.DATE_EXPIRES,
+            MediaStore.Images.Media.SIZE,
+            MediaStore.Images.Media.WIDTH,
+            MediaStore.Images.Media.HEIGHT
+        )
+
+        val queryArgs = android.os.Bundle().apply {
+            putInt(MediaStore.QUERY_ARG_MATCH_TRASHED, MediaStore.MATCH_ONLY)
+            putString(
+                ContentResolver.QUERY_ARG_SQL_SORT_ORDER,
+                "${MediaStore.Images.Media.DATE_MODIFIED} DESC"
+            )
+        }
+
+        val results = mutableListOf<TrashedPhotoItem>()
+        contentResolver.query(
+            imagesCollectionUri,
+            projection,
+            queryArgs,
+            null
+        )?.use { cursor ->
+            val idCol = cursor.getColumnIndexOrThrow(MediaStore.Images.Media._ID)
+            val nameCol = cursor.getColumnIndex(MediaStore.Images.Media.DISPLAY_NAME)
+            val bucketNameCol = cursor.getColumnIndex(MediaStore.Images.Media.BUCKET_DISPLAY_NAME)
+            val dateModCol = cursor.getColumnIndex(MediaStore.Images.Media.DATE_MODIFIED)
+            val dateExpCol = cursor.getColumnIndex(MediaStore.Images.Media.DATE_EXPIRES)
+            val sizeCol = cursor.getColumnIndex(MediaStore.Images.Media.SIZE)
+            val widthCol = cursor.getColumnIndex(MediaStore.Images.Media.WIDTH)
+            val heightCol = cursor.getColumnIndex(MediaStore.Images.Media.HEIGHT)
+
+            while (cursor.moveToNext()) {
+                val id = cursor.getLong(idCol)
+                val uri = ContentUris.withAppendedId(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, id)
+                val displayName = if (nameCol >= 0 && !cursor.isNull(nameCol)) {
+                    cursor.getString(nameCol)
+                } else {
+                    "IMG_$id"
+                }
+                val bucketName = if (bucketNameCol >= 0 && !cursor.isNull(bucketNameCol)) {
+                    cursor.getString(bucketNameCol)?.takeIf { it.isNotBlank() } ?: UNKNOWN_BUCKET_NAME
+                } else {
+                    UNKNOWN_BUCKET_NAME
+                }
+                val dateModified = if (dateModCol >= 0 && !cursor.isNull(dateModCol)) {
+                    cursor.getLong(dateModCol)
+                } else {
+                    0L
+                }
+                val dateExpires = if (dateExpCol >= 0 && !cursor.isNull(dateExpCol)) {
+                    cursor.getLong(dateExpCol)
+                } else {
+                    null
+                }
+                val sizeBytes = if (sizeCol >= 0 && !cursor.isNull(sizeCol)) {
+                    cursor.getLong(sizeCol).coerceAtLeast(0L)
+                } else {
+                    0L
+                }
+                val width = if (widthCol >= 0 && !cursor.isNull(widthCol)) {
+                    cursor.getInt(widthCol).coerceAtLeast(0)
+                } else {
+                    0
+                }
+                val height = if (heightCol >= 0 && !cursor.isNull(heightCol)) {
+                    cursor.getInt(heightCol).coerceAtLeast(0)
+                } else {
+                    0
+                }
+
+                results += TrashedPhotoItem(
+                    mediaStoreId = id,
+                    contentUri = uri.toString(),
+                    displayName = displayName,
+                    bucketName = bucketName,
+                    dateModified = dateModified,
+                    dateExpires = dateExpires,
+                    sizeBytes = sizeBytes,
+                    width = width,
+                    height = height
+                )
+            }
+        }
+        results
+    }
+
     private class FolderAccumulator(
         val bucketId: String,
         val displayName: String,

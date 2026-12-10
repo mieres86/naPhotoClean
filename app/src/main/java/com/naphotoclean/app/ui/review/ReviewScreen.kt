@@ -98,6 +98,7 @@ import kotlin.math.roundToInt
 fun ReviewScreen(
     viewModel: ReviewViewModel,
     onOpenSimilarSearch: (initialPhotoUri: String?) -> Unit = {},
+    onOpenTrash: () -> Unit = {},
     onNavigateBack: () -> Unit
 ) {
     val context = LocalContext.current
@@ -156,6 +157,12 @@ fun ReviewScreen(
                             contentDescription = "Buscar fotos similares"
                         )
                     }
+                    IconButton(onClick = onOpenTrash) {
+                        Icon(
+                            imageVector = Icons.Outlined.DeleteOutline,
+                            contentDescription = "Papelera"
+                        )
+                    }
                     IconButton(onClick = { showSettingsDialog = true }) {
                         Icon(
                             imageVector = Icons.Outlined.Tune,
@@ -205,6 +212,32 @@ fun ReviewScreen(
                 statsProvider = uiState::statsFor,
                 onSelectCategory = viewModel::selectCategory
             )
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 16.dp, vertical = 2.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                if (uiState.latestSessionId > 0L) {
+                    FilterChip(
+                        selected = uiState.onlyNewInLastScan,
+                        onClick = viewModel::toggleOnlyNewInLastScan,
+                        label = { Text(text = "Solo no analizadas antes") }
+                    )
+                }
+                FilterChip(
+                    selected = uiState.hideReviewed,
+                    onClick = viewModel::toggleHideReviewed,
+                    label = { Text(text = "Ocultar revisadas") }
+                )
+                AssistChip(
+                    onClick = viewModel::markVisibleUnselectedAsReviewed,
+                    label = { Text(text = "Guardar visibles") }
+                )
+            }
 
             QuickSelectionBar(
                 activeCategory = uiState.activeCategory,

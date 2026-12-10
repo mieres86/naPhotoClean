@@ -18,11 +18,14 @@ import com.naphotoclean.app.ui.scope.ScopeSelectorViewModel
 import com.naphotoclean.app.ui.search.SimilarSearchScreen
 import com.naphotoclean.app.ui.search.SimilarSearchViewModel
 import com.naphotoclean.app.ui.theme.NaPhotoCleanTheme
+import com.naphotoclean.app.ui.trash.TrashScreen
+import com.naphotoclean.app.ui.trash.TrashViewModel
 
 private enum class AppDestination {
     SCOPE,
     REVIEW,
-    SIMILAR_SEARCH
+    SIMILAR_SEARCH,
+    TRASH
 }
 
 class MainActivity : ComponentActivity() {
@@ -54,6 +57,14 @@ class MainActivity : ComponentActivity() {
         )
     }
 
+    private val trashViewModel: TrashViewModel by viewModels {
+        val app = application as NaPhotoCleanApp
+        TrashViewModel.Factory(
+            mediaStoreRepository = app.mediaStoreRepository,
+            retentionPreferences = app.trashRetentionPreferences
+        )
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
@@ -70,8 +81,12 @@ class MainActivity : ComponentActivity() {
                                 previousDestination = AppDestination.SCOPE
                                 currentDestination = AppDestination.SIMILAR_SEARCH
                             },
-                            onAnalysisCompleted = { bucketIds, _ ->
-                                reviewViewModel.bindScope(bucketIds)
+                            onOpenTrash = {
+                                previousDestination = AppDestination.SCOPE
+                                currentDestination = AppDestination.TRASH
+                            },
+                            onAnalysisCompleted = { bucketIds, progress ->
+                                reviewViewModel.bindScope(bucketIds, progress.latestSessionId)
                                 currentDestination = AppDestination.REVIEW
                             }
                         )
@@ -91,6 +106,10 @@ class MainActivity : ComponentActivity() {
                                 }
                                 currentDestination = AppDestination.SIMILAR_SEARCH
                             },
+                            onOpenTrash = {
+                                previousDestination = AppDestination.REVIEW
+                                currentDestination = AppDestination.TRASH
+                            },
                             onNavigateBack = {
                                 currentDestination = AppDestination.SCOPE
                                 scopeSelectorViewModel.loadFolders()
@@ -108,6 +127,24 @@ class MainActivity : ComponentActivity() {
                         }
                         SimilarSearchScreen(
                             viewModel = similarSearchViewModel,
+                            onNavigateBack = {
+                                currentDestination = previousDestination
+                                if (previousDestination == AppDestination.SCOPE) {
+                                    scopeSelectorViewModel.loadFolders()
+                                }
+                            }
+                        )
+                    }
+
+                    AppDestination.TRASH -> {
+                        BackHandler {
+                            currentDestination = previousDestination
+                            if (previousDestination == AppDestination.SCOPE) {
+                                scopeSelectorViewModel.loadFolders()
+                            }
+                        }
+                        TrashScreen(
+                            viewModel = trashViewModel,
                             onNavigateBack = {
                                 currentDestination = previousDestination
                                 if (previousDestination == AppDestination.SCOPE) {
